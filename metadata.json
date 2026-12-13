@@ -1,0 +1,6 @@
+{
+  "name": "KartuStok AI",
+  "description": "Manajemen kartu stok gudang berbasis AI dengan input otomatis anti human-error, pencatatan barang keluar, sinkronisasi Google Sheets, dan pelacakan kurir secara langsung.",
+  "requestFramePermissions": ["geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
