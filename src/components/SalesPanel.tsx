@@ -17,6 +17,7 @@ import type {
 } from '../types/stock';
 import { formatIsoToSlot } from '../utils/stockEngine';
 import { BulkSalesInputCard } from './BulkSalesInputCard';
+import { InputReviewModal, type ReviewPayload } from './InputReviewModal';
 
 interface SalesPanelProps {
   computedItems: ComputedStockItem[];
@@ -85,7 +86,13 @@ export const SalesPanel: React.FC<SalesPanelProps> = ({
   const todayIso = new Date().toISOString().slice(0, 10);
   const [inputMode, setInputMode] = useState<'single' | 'bulk'>('single');
   const [selectedItemId, setSelectedItemId] = useState<string>(computedItems[0]?.id || '');
-  const [qty, setQty] = useState<number>(1);
+  const [qtyInput, setQtyInput] = useState<string>('1');
+  const parsedQty = useMemo(() => {
+    if (qtyInput.trim() === '') return 0;
+    const n = Number(qtyInput);
+    if (!Number.isFinite(n)) return 0;
+    return Math.max(0, Math.round(n));
+  }, [qtyInput]);
   const [outDateSlot, setOutDateSlot] = useState<string>(
     dateConfig.outDates[0] || formatIsoToSlot(todayIso)
   );
@@ -97,6 +104,7 @@ export const SalesPanel: React.FC<SalesPanelProps> = ({
   const [channelFilter, setChannelFilter] = useState<'ALL' | SaleChannel>('ALL');
   const [dateTableFilter, setDateTableFilter] = useState<'all' | 'sold'>('all');
   const [dateTableSearch, setDateTableSearch] = useState('');
+  const [reviewPayload, setReviewPayload] = useState<ReviewPayload | null>(null);
 
   useEffect(() => {
     if (
@@ -334,31 +342,67 @@ export const SalesPanel: React.FC<SalesPanelProps> = ({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedItem || qty <= 0) return;
+    if (!selectedItem || parsedQty <= 0) return;
 
     const finalOutDate =
       outDateSlot === '__custom__' ? formatIsoToSlot(customDateIso || todayIso) : outDateSlot;
 
-    onRecordSale({
-      itemId: selectedItem.id,
-      qty: Math.round(qty),
-      unitPrice: 0,
-      customerName: 'Pelanggan Umum',
-      channel: 'KASIR_TOKO',
-      paymentMethod: 'TUNAI',
-      alsoRecordOut: false,
-      outDateSlot: finalOutDate,
-      notes: '',
+    setReviewPayload({
+      title: 'Peninjauan Input Penjualan Satuan',
+      question: 'Apakah sudah benar?',
+      subtitle:
+        'Transaksi ini akan memperbarui kolom SALES Dashboard dan otomatis menyaring penjualan ke Booth terkait.',
+      confirmTone: 'slate',
+      confirmLabel: 'Ya, Sudah Benar & Simpan Penjualan',
+      metadata: [
+        { label: 'Produk', value: selectedItem.namaBarang },
+        { label: 'Tanggal Penjualan', value: finalOutDate },
+        {
+          label: 'Qty Terjual',
+          value: `${parsedQty.toLocaleString('id-ID')} pcs`,
+          emphasis: true,
+        },
+        {
+          label: 'Sales Dashboard Kini',
+          value: `${(selectedItem.sales ?? 0).toLocaleString('id-ID')} pcs → ${(
+            (selectedItem.sales ?? 0) + parsedQty
+          ).toLocaleString('id-ID')} pcs`,
+        },
+      ],
+      items: [
+        {
+          skuLabel: selectedItem.namaBarang,
+          codeLabel: [selectedItem.barcode, selectedItem.plu ? `PLU ${selectedItem.plu}` : '']
+            .filter(Boolean)
+            .join(' · '),
+          qtyLabel: `${parsedQty.toLocaleString('id-ID')} pcs`,
+          extraLabel: `Tanggal ${finalOutDate}`,
+        },
+      ],
+      onConfirm: () => {
+        onRecordSale({
+          itemId: selectedItem.id,
+          qty: parsedQty,
+          unitPrice: 0,
+          customerName: 'Pelanggan Umum',
+          channel: 'KASIR_TOKO',
+          paymentMethod: 'TUNAI',
+          alsoRecordOut: false,
+          outDateSlot: finalOutDate,
+          notes: '',
+        });
+
+        if (outDateSlot === '__custom__') {
+          setOutDateSlot(finalOutDate);
+        }
+
+        setSuccessMsg(
+          `Penjualan ${parsedQty} pcs ${selectedItem.namaBarang} tersimpan, memperbarui kolom SALES Dashboard & menyinkronkan Storage Booth.`
+        );
+        setQtyInput('1');
+        setReviewPayload(null);
+      },
     });
-
-    if (outDateSlot === '__custom__') {
-      setOutDateSlot(finalOutDate);
-    }
-
-    setSuccessMsg(
-      `Penjualan ${qty} pcs ${selectedItem.namaBarang} tersimpan dan memperbarui kolom SALES.`
-    );
-    setQty(1);
   };
 
   const handleExportSalesCsv = () => {
@@ -410,7 +454,7 @@ export const SalesPanel: React.FC<SalesPanelProps> = ({
             {stats.totalQty.toLocaleString('id-ID')}{' '}
             <span className="text-xs font-sans font-normal text-slate-500">pcs</span>
           </div>
-          <div className="mt-1 text-xs text-slate-500">Tersinkron ke kolom SALES</div>
+          <div className="mt-1 text-xs text-slate-500">Tersinkron ke Dashboard &amp; Storage Booth</div>
         </div>
         <div className="bg-white border border-slate-200 rounded-xl px-5 py-4">
           <div className="text-xs font-medium text-slate-500">Jumlah Transaksi</div>
@@ -492,7 +536,7 @@ export const SalesPanel: React.FC<SalesPanelProps> = ({
             <h2 className="text-lg font-semibold text-slate-900">Catat Penjualan</h2>
             <p className="text-sm text-slate-600 mt-0.5">
               Setiap transaksi otomatis memperbarui kolom <span className="font-mono text-xs text-slate-800">SALES</span>{' '}
-              pada Kartu Stok.
+              pada Dashboard dan tersaring otomatis di Storage Booth.
             </p>
           </div>
 
@@ -513,7 +557,7 @@ export const SalesPanel: React.FC<SalesPanelProps> = ({
                 onChange={(e) => setSelectedItemId(e.target.value)}
                 className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-blue-600"
               >
-                {computedItems.length === 0 && <option value="">Belum ada SKU di kartu stok</option>}
+                {computedItems.length === 0 && <option value="">Belum ada SKU di Dashboard</option>}
                 {computedItems.map((item) => (
                   <option key={item.id} value={item.id}>
                     [{item.plu || item.barcode || 'SKU'}] {item.namaBarang}
@@ -524,7 +568,7 @@ export const SalesPanel: React.FC<SalesPanelProps> = ({
 
             {selectedItem && (
               <div className="flex items-center justify-between bg-slate-50 border border-slate-200 rounded-lg px-3.5 py-2.5 text-xs">
-                <span className="text-slate-500">Sales Kartu Stok</span>
+                <span className="text-slate-500">Sales Dashboard</span>
                 <span className="font-mono font-semibold text-slate-900 tabular-nums">
                   {selectedItem.sales ?? 0} pcs
                 </span>
@@ -555,11 +599,12 @@ export const SalesPanel: React.FC<SalesPanelProps> = ({
                   Qty Terjual
                 </label>
                 <input
-                  type="number"
-                  min={1}
+                  type="text"
+                  inputMode="numeric"
                   required
-                  value={qty}
-                  onChange={(e) => setQty(Math.max(1, Math.round(Number(e.target.value) || 0)))}
+                  placeholder="Masukkan qty"
+                  value={qtyInput}
+                  onChange={(e) => setQtyInput(e.target.value.replace(/[^\d]/g, ''))}
                   className="w-full px-3 py-2 text-sm font-mono tabular-nums font-semibold bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-blue-600"
                 />
               </div>
@@ -583,11 +628,11 @@ export const SalesPanel: React.FC<SalesPanelProps> = ({
 
           <button
             type="submit"
-            disabled={!selectedItem || qty <= 0}
+            disabled={!selectedItem || parsedQty <= 0}
             className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-50 transition-colors"
           >
             <ShoppingBag className="w-4 h-4" />
-            Simpan Penjualan
+            Tinjau Penjualan
           </button>
         </form>
 
@@ -679,7 +724,7 @@ export const SalesPanel: React.FC<SalesPanelProps> = ({
                 </div>
                 <p className="text-xs text-slate-500 max-w-sm mx-auto">
                   Catat transaksi pertama melalui formulir di sebelah kiri untuk mulai memantau
-                  omzet dan memperbarui kolom SALES pada Kartu Stok.
+                  omzet dan memperbarui kolom SALES pada Dashboard.
                 </p>
               </div>
             ) : (
@@ -992,6 +1037,8 @@ export const SalesPanel: React.FC<SalesPanelProps> = ({
           </div>
         )}
       </div>
+
+      <InputReviewModal review={reviewPayload} onClose={() => setReviewPayload(null)} />
     </div>
   );
 };

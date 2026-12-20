@@ -6,6 +6,7 @@ export interface DateColumnsConfig {
   dcTambahanDates: string[];
   ibtDates: string[];
   outDates: string[];
+  fisikDates?: string[];
 }
 
 export interface StockItem {
@@ -20,6 +21,8 @@ export interface StockItem {
   out: Record<string, number>;
   sales: number | null;
   fisik: number | null;
+  fisikByDate?: Record<string, number>;
+  fisikAkhir?: number | null;
   soh: number | null;
   updatedAt: string;
 }
@@ -30,6 +33,10 @@ export interface ComputedStockItem extends StockItem {
   totalItem: number;
   totalOut: number;
   sisa: number;
+  computedSoh: number;
+  latestFisik: number | null;
+  latestFisikDate: string | null;
+  effectiveFisikAkhir: number | null;
   selisih: number;
 }
 
@@ -85,6 +92,14 @@ export interface OutboundRecord {
   recipient: string;
   notes: string;
   shipmentId?: string;
+  destinationStorage?: ShipmentDestinationType;
+  eventReceivedAt?: string;
+  eventReceivedByName?: string;
+  eventReceivedQty?: number;
+  bypassToBooth?: boolean;
+  targetBoothId?: string;
+  targetBoothName?: string;
+  transferDocNumber?: string;
 }
 
 export interface PlacePoint {
@@ -97,11 +112,35 @@ export interface PlacePoint {
 
 export type ShipmentStatus = 'DISIAPKAN' | 'DALAM_PERJALANAN' | 'TIBA_TUJUAN' | 'SELESAI';
 
+export type ShipmentDestinationType = 'STORAGE_EVENT' | 'STORAGE_BOOTH' | 'LAINNYA';
+
+export type TransporterTaskType = 'KIRIM_BARANG' | 'AMBIL_BARANG' | 'ANTAR_ORANG';
+
 export interface TrackingLog {
   id: string;
   timestamp: string;
   message: string;
   status: ShipmentStatus;
+}
+
+export interface ShipmentReceiptLine {
+  itemId: string;
+  barcode?: string;
+  plu: string;
+  namaBarang: string;
+  qtySent: number;
+  qtyReceived: number;
+}
+
+export interface ShipmentEventReceipt {
+  receivedByUid?: string;
+  receivedByName: string;
+  receivedByRole: string;
+  receivedAt: string;
+  notes?: string;
+  hasDiscrepancy?: boolean;
+  items: ShipmentReceiptLine[];
+  totalReceivedQty: number;
 }
 
 export interface CourierShipment {
@@ -111,6 +150,13 @@ export interface CourierShipment {
   courierPhone: string;
   vehicleLabel: string;
   status: ShipmentStatus;
+  taskType?: TransporterTaskType;
+  taskNote?: string;
+  sourceStorage?: 'STORAGE_TOKO' | 'STORAGE_EVENT';
+  destinationStorage?: ShipmentDestinationType;
+  targetBoothId?: string;
+  targetBoothName?: string;
+  linkedEventTransferId?: string;
   createdAt: string;
   outboundIds: string[];
   itemsSummary: Array<{
@@ -130,6 +176,8 @@ export interface CourierShipment {
   progressPercent: number;
   trackingMode: 'IDLE' | 'SIMULATION' | 'LIVE_GPS';
   logs: TrackingLog[];
+  eventReceipt?: ShipmentEventReceipt;
+  eventStockCredited?: boolean;
 }
 
 export interface SheetConnection {
@@ -161,5 +209,114 @@ export interface SaleRecord {
   paymentMethod: PaymentMethod;
   deductedOutDateSlot?: string;
   notes: string;
+}
+
+export interface DailyOpnameLine {
+  itemId: string;
+  barcode: string;
+  plu: string;
+  namaBarang: string;
+  systemSisa: number;
+  sohUsed: number;
+  fisik: number;
+  selisih: number;
+  note: string;
+  dashboardSalesBaseline?: number;
+}
+
+export interface DailyOpnameSession {
+  id: string;
+  referenceNo: string;
+  opnameDate: string; // YYYY-MM-DD
+  shiftLabel: string;
+  countedBy: string;
+  notes: string;
+  createdAt: string;
+  syncedToDashboard: boolean;
+  totalSkuCounted: number;
+  matchedCount: number;
+  varianceCount: number;
+  totalShortage: number;
+  totalSurplus: number;
+  boothId?: string;
+  boothName?: string;
+  lines: DailyOpnameLine[];
+}
+
+export interface BoothProfile {
+  id: string;
+  code: string;
+  name: string;
+  address: string;
+  isActive: boolean;
+  hasOwnEventStorage?: boolean;
+  createdAt: string;
+  source?: 'cloud' | 'local';
+  allowedItemIds?: string[];
+  brandKeywords?: string[];
+}
+
+export type BoothReceiptSource = 'STORAGE_TOKO' | 'STORAGE_EVENT';
+
+export interface BoothReceiptLine {
+  itemId: string;
+  barcode: string;
+  plu: string;
+  namaBarang: string;
+  qtySent: number;
+  qtyReceived: number;
+  note?: string;
+}
+
+export interface BoothReceiptRecord {
+  id: string;
+  referenceNo: string;
+  boothId: string;
+  boothName: string;
+  sourceType: BoothReceiptSource;
+  sourceName: string;
+  receivedDate: string; // YYYY-MM-DD
+  receivedAt: string; // ISO
+  receivedByName: string;
+  notes?: string;
+  linkedOutboundId?: string;
+  linkedShipmentId?: string;
+  linkedTransferId?: string;
+  dispatchedAt?: string;
+  deductedFromOrigin?: boolean;
+  items: BoothReceiptLine[];
+  totalReceivedQty: number;
+}
+
+export type JastiperKeepStatus = 'ACTIVE' | 'SOLD' | 'CANCELLED';
+
+export interface JastiperKeepLine {
+  itemId: string;
+  barcode: string;
+  plu: string;
+  namaBarang: string;
+  qty: number;
+}
+
+export interface JastiperKeepRecord {
+  id: string;
+  referenceNo: string;
+  jastiperName: string;
+  contact: string;
+  dateSlot: string;
+  dueDate?: string; // YYYY-MM-DD optional batas keep
+  notes: string;
+  status: JastiperKeepStatus;
+  items: JastiperKeepLine[];
+  totalQty: number;
+  createdAt: string;
+  resolvedAt?: string;
+  resolvedChannel?: SaleChannel;
+  resolvedPaymentMethod?: PaymentMethod;
+  resolvedUnitPrice?: number;
+  resolvedTotalAmount?: number;
+  linkedSaleInvoiceNos?: string[];
+  linkedOutboundIds?: string[];
+  cancelReason?: string;
 }
 

@@ -13,6 +13,7 @@ import {
   RotateCcw,
   Plus,
   ClipboardList,
+  Calendar,
 } from 'lucide-react';
 import type {
   AiParsedEntry,
@@ -26,11 +27,14 @@ import {
   exportSimpleTemplateCsv,
   exportSimpleTemplateExcel,
   exportStockToExcel,
+  formatIsoToSlot,
   parseSimpleTextLines,
   parseTemplateMatrix,
   readSpreadsheetWorkbook,
+  sortStockItemsAlphabetically,
   type ParsedWorkbookSheet,
 } from '../utils/stockEngine';
+import { InputReviewModal, type ReviewPayload } from './InputReviewModal';
 
 interface CsvExcelInputPanelProps {
   items: StockItem[];
@@ -45,6 +49,7 @@ interface CsvExcelInputPanelProps {
   onApplyAiEntries: (entries: AiParsedEntry[]) => void;
   onResetToTemplate: () => Promise<void>;
   onNavigateToSheet: () => void;
+  requestAuthority?: (actionLabel: string, onAuthorized: () => void) => void;
 }
 
 interface ImportHistoryEntry {
@@ -55,6 +60,18 @@ interface ImportHistoryEntry {
   summary: string;
   timestamp: string;
 }
+
+type InboundAllocationSource = 'DC_AWAL' | 'DC_TAMBAHAN' | 'IBT';
+
+const ALLOCATION_SOURCE_OPTIONS: Array<{
+  key: InboundAllocationSource;
+  label: string;
+  shortLabel: string;
+}> = [
+  { key: 'DC_AWAL', label: 'Alokasi DC Awal', shortLabel: 'DC Awal' },
+  { key: 'DC_TAMBAHAN', label: 'Alokasi DC Tambahan', shortLabel: 'DC Tambahan' },
+  { key: 'IBT', label: 'Alokasi IBT', shortLabel: 'IBT' },
+];
 
 const ACTION_LABELS: Record<StockActionType, string> = {
   DC_AWAL: 'DC Awal',
@@ -74,11 +91,18 @@ export const CsvExcelInputPanel: React.FC<CsvExcelInputPanelProps> = ({
   onApplyAiEntries,
   onResetToTemplate,
   onNavigateToSheet,
+  requestAuthority,
 }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const quickCodeInputRef = useRef<HTMLInputElement>(null);
   const [inputMode, setInputMode] = useState<'file' | 'quick'>('file');
   const [isDragging, setIsDragging] = useState(false);
+
+  // Inbound allocation target (Alokasi DC Awal / Alokasi DC Tambahan / Alokasi IBT)
+  const [allocationSource, setAllocationSource] = useState<InboundAllocationSource>('DC_AWAL');
+  const [allocationDateIso, setAllocationDateIso] = useState<string>(() =>
+    new Date().toISOString().slice(0, 10)
+  );
 
   // Loaded file state
   const [loadedFileName, setLoadedFileName] = useState<string | null>(null);
@@ -99,6 +123,7 @@ export const CsvExcelInputPanel: React.FC<CsvExcelInputPanelProps> = ({
   const [quickName, setQuickName] = useState('');
   const [quickQty, setQuickQty] = useState<string>('');
   const [quickQtyMode, setQuickQtyMode] = useState<'add' | 'set'>('add');
+  const [bulkStrategy, setBulkStrategy] = useState<'merge' | 'replace'>('merge');
   const [bulkPasteText, setBulkPasteText] = useState('');
 
   // Optional AI cleaning mode for messy CSV/Excel files
@@ -111,6 +136,7 @@ export const CsvExcelInputPanel: React.FC<CsvExcelInputPanelProps> = ({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [history, setHistory] = useState<ImportHistoryEntry[]>([]);
+  const [reviewPayload, setReviewPayload] = useState<ReviewPayload | null>(null);
 
   const activeSheet = useMemo(
     () => sheets.find((s) => s.name === selectedSheetName) || sheets[0] || null,
@@ -148,16 +174,20 @@ export const CsvExcelInputPanel: React.FC<CsvExcelInputPanelProps> = ({
     );
   }, [quickBarcode, quickPlu, computedItems]);
 
-  // Live parsed rows from copy-paste 3-column text box
-  const bulkParsedItems = useMemo(() => parseSimpleTextLines(bulkPasteText), [bulkPasteText]);
+  // Live parsed rows from copy-paste 3-column text box (auto-sorted A–Z)
+  const bulkParsedItems = useMemo(
+    () => sortStockItemsAlphabetically(parseSimpleTextLines(bulkPasteText)),
+    [bulkPasteText]
+  );
 
   const loadSheetForPreview = (sheet: ParsedWorkbookSheet) => {
     const parsed = parseTemplateMatrix(sheet.rows);
-    setPreviewItems(parsed.items);
+    const sortedPreview = sortStockItemsAlphabetically(parsed.items);
+    setPreviewItems(sortedPreview);
     setPreviewDateConfig(parsed.dateConfig);
     setDetectedFormat(parsed.detectedFormat);
     const nextSel: Record<string, boolean> = {};
-    parsed.items.forEach((it) => {
+    sortedPreview.forEach((it) => {
       nextSel[it.id] = true;
     });
     setSelectedRowIds(nextSel);
@@ -233,44 +263,183 @@ export const CsvExcelInputPanel: React.FC<CsvExcelInputPanelProps> = ({
     [previewItems, selectedRowIds]
   );
 
+  const allocationDateSlot = useMemo(
+    () => formatIsoToSlot(allocationDateIso) || dateConfig.dcTambahanDates[0] || '01/01',
+    [allocationDateIso, dateConfig.dcTambahanDates]
+  );
+
+  const allocationTargetLabel = useMemo(() => {
+    if (allocationSource === 'DC_AWAL') {
+      return `Alokasi DC Awal`;
+    }
+    if (allocationSource === 'DC_TAMBAHAN') {
+      return `Alokasi DC Tambahan (${allocationDateSlot})`;
+    }
+    return `Alokasi IBT (${allocationDateSlot})`;
+  }, [allocationSource, allocationDateSlot]);
+
+  const mapSimpleItemsToAllocation = (
+    rawItems: StockItem[],
+    baseDateConfig: DateColumnsConfig
+  ): { mappedItems: StockItem[]; mappedDateConfig: DateColumnsConfig } => {
+    if (allocationSource === 'DC_AWAL') {
+      return {
+        mappedItems: rawItems,
+        mappedDateConfig: baseDateConfig,
+      };
+    }
+
+    if (allocationSource === 'DC_TAMBAHAN') {
+      const nextDcDates = baseDateConfig.dcTambahanDates.includes(allocationDateSlot)
+        ? baseDateConfig.dcTambahanDates
+        : [...baseDateConfig.dcTambahanDates, allocationDateSlot];
+
+      return {
+        mappedItems: rawItems.map((it) => {
+          const qty = Math.max(0, Math.round(Number(it.alokasiDcAwal) || 0));
+          return {
+            ...it,
+            alokasiDcAwal: 0,
+            alokasiDcTambahan: qty > 0 ? { [allocationDateSlot]: qty } : {},
+            alokasiIbt: {},
+          };
+        }),
+        mappedDateConfig: {
+          ...baseDateConfig,
+          dcTambahanDates: nextDcDates,
+        },
+      };
+    }
+
+    // allocationSource === 'IBT'
+    const nextIbtDates = baseDateConfig.ibtDates.includes(allocationDateSlot)
+      ? baseDateConfig.ibtDates
+      : [...baseDateConfig.ibtDates, allocationDateSlot];
+
+    return {
+      mappedItems: rawItems.map((it) => {
+        const qty = Math.max(0, Math.round(Number(it.alokasiDcAwal) || 0));
+        return {
+          ...it,
+          alokasiDcAwal: 0,
+          alokasiDcTambahan: {},
+          alokasiIbt: qty > 0 ? { [allocationDateSlot]: qty } : {},
+        };
+      }),
+      mappedDateConfig: {
+        ...baseDateConfig,
+        ibtDates: nextIbtDates,
+      },
+    };
+  };
+
   const handleCommitStructured = () => {
     if (!previewDateConfig || selectedPreviewItems.length === 0) return;
     const effectiveQtyMode = detectedFormat === 'simple' ? simpleQtyMode : 'set';
-    const { addedCount, updatedCount } = onCommitStructuredImport(
-      selectedPreviewItems,
-      previewDateConfig,
-      importStrategy,
-      effectiveQtyMode
-    );
+    const { mappedItems, mappedDateConfig } =
+      detectedFormat === 'simple'
+        ? mapSimpleItemsToAllocation(selectedPreviewItems, dateConfig)
+        : { mappedItems: selectedPreviewItems, mappedDateConfig: previewDateConfig };
 
-    const summary =
-      importStrategy === 'replace'
-        ? `Mengganti seluruh kartu stok dengan ${addedCount} barang.`
-        : `${addedCount} barang baru ditambahkan, ${updatedCount} barang diperbarui.`;
+    const executeCommit = () => {
+      const { addedCount, updatedCount } = onCommitStructuredImport(
+        mappedItems,
+        mappedDateConfig,
+        importStrategy,
+        effectiveQtyMode
+      );
 
-    setSuccessMsg(`Impor "${loadedFileName}" selesai: ${summary}`);
-    setHistory((prev) => [
-      {
-        id: `hist-${Date.now()}`,
-        fileName: loadedFileName || 'File Spreadsheet',
-        sheetName: selectedSheetName || 'Sheet1',
-        mode:
-          importStrategy === 'replace'
-            ? 'Ganti Semua'
-            : detectedFormat === 'simple'
-            ? simpleQtyMode === 'add'
-              ? 'Ringkas (+QTY)'
-              : 'Ringkas (Set QTY)'
-            : 'Gabungkan',
-        summary,
-        timestamp: new Date().toISOString(),
+      const destText =
+        detectedFormat === 'simple' ? ` ke ${allocationTargetLabel}` : '';
+      const summary =
+        importStrategy === 'replace'
+          ? `Mengganti seluruh data Dashboard dengan ${addedCount} barang${destText}.`
+          : `${addedCount} barang baru ditambahkan, ${updatedCount} barang diperbarui${destText}.`;
+
+      setSuccessMsg(`Impor "${loadedFileName}" selesai: ${summary}`);
+      setHistory((prev) => [
+        {
+          id: `hist-${Date.now()}`,
+          fileName: loadedFileName || 'File Spreadsheet',
+          sheetName: selectedSheetName || 'Sheet1',
+          mode:
+            importStrategy === 'replace'
+              ? 'Ganti Semua'
+              : detectedFormat === 'simple'
+              ? `${allocationTargetLabel} · ${simpleQtyMode === 'add' ? '+QTY' : 'Set QTY'}`
+              : 'Gabungkan (Template Penuh)',
+          summary,
+          timestamp: new Date().toISOString(),
+        },
+        ...prev,
+      ]);
+      setLoadedFileName(null);
+      setSheets([]);
+      setPreviewItems([]);
+      setPreviewDateConfig(null);
+    };
+
+    const totalUnitCount = selectedPreviewItems.reduce((sum, it) => {
+      if (detectedFormat === 'simple') return sum + (Number(it.alokasiDcAwal) || 0);
+      return sum + computeStockItem(it, previewDateConfig).totalItem;
+    }, 0);
+
+    setReviewPayload({
+      title: 'Peninjauan Impor File Barang Masuk',
+      question: 'Apakah sudah benar?',
+      subtitle:
+        importStrategy === 'replace'
+          ? 'Seluruh data Dashboard akan diganti dengan baris yang dipilih pada file ini.'
+          : `Baris terpilih akan disimpan ke ${detectedFormat === 'simple' ? allocationTargetLabel : 'Dashboard'}.`,
+      confirmTone: importStrategy === 'replace' ? 'blue' : 'slate',
+      confirmLabel: 'Ya, Sudah Benar & Simpan',
+      warnings:
+        importStrategy === 'replace'
+          ? ['Mode Ganti Semua aktif: data Dashboard lama yang tidak ada di file akan digantikan.']
+          : [],
+      metadata: [
+        { label: 'Nama File', value: `${loadedFileName || 'File'} (${selectedSheetName || 'Sheet1'})` },
+        {
+          label: 'Tujuan Kolom',
+          value:
+            importStrategy === 'replace'
+              ? 'Ganti Semua Dashboard'
+              : detectedFormat === 'simple'
+              ? `${allocationTargetLabel} (${simpleQtyMode === 'add' ? '+QTY' : 'Set QTY'})`
+              : 'Template Penuh Dashboard',
+        },
+        { label: 'Jumlah Baris', value: `${selectedPreviewItems.length} barang`, emphasis: true },
+        {
+          label: detectedFormat === 'simple' ? 'Total QTY Masuk' : 'Total Item Akumulasi',
+          value: `${totalUnitCount.toLocaleString('id-ID')} pcs`,
+          emphasis: true,
+        },
+      ],
+      items: selectedPreviewItems.map((it) => {
+        const qtyVal =
+          detectedFormat === 'simple'
+            ? it.alokasiDcAwal
+            : computeStockItem(it, previewDateConfig).totalItem;
+        const existing = findExistingMatch(it);
+        return {
+          skuLabel: it.namaBarang,
+          codeLabel: [it.barcode, it.plu].filter(Boolean).join(' · ') || undefined,
+          qtyLabel: `${qtyVal.toLocaleString('id-ID')} pcs`,
+          extraLabel: existing ? 'Update SKU' : 'SKU Baru',
+        };
+      }),
+      onConfirm: () => {
+        setReviewPayload(null);
+        if (importStrategy === 'replace' && requestAuthority) {
+          requestAuthority(
+            `Ganti seluruh data Dashboard dengan ${selectedPreviewItems.length} barang dari file`,
+            executeCommit
+          );
+          return;
+        }
+        executeCommit();
       },
-      ...prev,
-    ]);
-    setLoadedFileName(null);
-    setSheets([]);
-    setPreviewItems([]);
-    setPreviewDateConfig(null);
+    });
   };
 
   const handleQuickSingleSubmit = (e: React.FormEvent) => {
@@ -292,7 +461,7 @@ export const CsvExcelInputPanel: React.FC<CsvExcelInputPanelProps> = ({
       return;
     }
 
-    const incoming: StockItem = {
+    const baseIncoming: StockItem = {
       id: `sku-quick-${Date.now()}`,
       no: items.length + 1,
       barcode,
@@ -308,62 +477,157 @@ export const CsvExcelInputPanel: React.FC<CsvExcelInputPanelProps> = ({
       updatedAt: new Date().toISOString(),
     };
 
-    const { addedCount, updatedCount } = onCommitStructuredImport(
-      [incoming],
-      dateConfig,
-      'merge',
-      quickQtyMode
-    );
+    const { mappedItems, mappedDateConfig } = mapSimpleItemsToAllocation([baseIncoming], dateConfig);
 
-    const actionText =
-      addedCount > 0
-        ? `Barang baru "${resolvedName}" (QTY ${parsedQty}) ditambahkan ke Kartu Stok.`
-        : `Barang "${resolvedName}" diperbarui (${quickQtyMode === 'add' ? `+${parsedQty}` : `set ${parsedQty}`} QTY).`;
+    setReviewPayload({
+      title: 'Peninjauan Input Barang Cepat',
+      question: 'Apakah sudah benar?',
+      subtitle: `Barang ini akan dimasukkan ke ${allocationTargetLabel} pada Dashboard.`,
+      confirmTone: 'slate',
+      confirmLabel: 'Ya, Sudah Benar & Simpan',
+      metadata: [
+        { label: 'Nama Barang', value: resolvedName, emphasis: true },
+        { label: 'QTY Masuk', value: `${parsedQty.toLocaleString('id-ID')} pcs`, emphasis: true },
+        { label: 'Kolom Tujuan', value: allocationTargetLabel },
+        {
+          label: 'Mode Jika Ada',
+          value: quickQtyMode === 'add' ? 'Tambah (+QTY)' : 'Timpa (=QTY)',
+        },
+        ...(barcode || plu ? [{ label: 'Barcode / PLU', value: [barcode, plu].filter(Boolean).join(' · ') }] : []),
+      ],
+      items: [
+        {
+          skuLabel: resolvedName,
+          codeLabel: [barcode, plu].filter(Boolean).join(' · ') || undefined,
+          qtyLabel: `${parsedQty.toLocaleString('id-ID')} pcs`,
+          extraLabel: quickMatchedItem ? `Update (Sisa saat ini ${quickMatchedItem.sisa})` : 'Barang Baru',
+        },
+      ],
+      onConfirm: () => {
+        const { addedCount, updatedCount } = onCommitStructuredImport(
+          mappedItems,
+          mappedDateConfig,
+          'merge',
+          quickQtyMode
+        );
 
-    const codeLabel = [barcode, plu].filter(Boolean).join(' / ');
-    setSuccessMsg(actionText);
-    setHistory((prev) => [
-      {
-        id: `hist-${Date.now()}`,
-        fileName: codeLabel ? `${codeLabel} · ${resolvedName}` : resolvedName,
-        sheetName: 'Input Ringkas',
-        mode: updatedCount > 0 ? (quickQtyMode === 'add' ? 'Tambah (+QTY)' : 'Set (=QTY)') : 'Barang Baru',
-        summary: `QTY ${parsedQty}`,
-        timestamp: new Date().toISOString(),
+        const actionText =
+          addedCount > 0
+            ? `Barang baru "${resolvedName}" (QTY ${parsedQty}) ditambahkan ke ${allocationTargetLabel}.`
+            : `Barang "${resolvedName}" diperbarui pada ${allocationTargetLabel} (${quickQtyMode === 'add' ? `+${parsedQty}` : `set ${parsedQty}`} QTY).`;
+
+        const codeLabel = [barcode, plu].filter(Boolean).join(' / ');
+        setSuccessMsg(actionText);
+        setHistory((prev) => [
+          {
+            id: `hist-${Date.now()}`,
+            fileName: codeLabel ? `${codeLabel} · ${resolvedName}` : resolvedName,
+            sheetName: 'Input Ringkas',
+            mode: `${allocationTargetLabel} · ${
+              updatedCount > 0 ? (quickQtyMode === 'add' ? '+QTY' : 'Set QTY') : 'Baru'
+            }`,
+            summary: `QTY ${parsedQty}`,
+            timestamp: new Date().toISOString(),
+          },
+          ...prev,
+        ]);
+
+        setQuickBarcode('');
+        setQuickPlu('');
+        setQuickName('');
+        setQuickQty('');
+        setReviewPayload(null);
+        quickCodeInputRef.current?.focus();
       },
-      ...prev,
-    ]);
-
-    setQuickBarcode('');
-    setQuickPlu('');
-    setQuickName('');
-    setQuickQty('');
-    quickCodeInputRef.current?.focus();
+    });
   };
 
   const handleCommitBulkPaste = () => {
     if (bulkParsedItems.length === 0) return;
     setErrorMsg(null);
-    const { addedCount, updatedCount } = onCommitStructuredImport(
+    const { mappedItems, mappedDateConfig } = mapSimpleItemsToAllocation(
       bulkParsedItems,
-      dateConfig,
-      'merge',
-      quickQtyMode
+      dateConfig
     );
-    const summary = `${addedCount} barang baru ditambahkan, ${updatedCount} barang diperbarui.`;
-    setSuccessMsg(`Berhasil menyimpan ${bulkParsedItems.length} baris dari daftar tempel: ${summary}`);
-    setHistory((prev) => [
-      {
-        id: `hist-${Date.now()}`,
-        fileName: `Tempel Daftar (${bulkParsedItems.length} baris)`,
-        sheetName: 'Input Ringkas',
-        mode: quickQtyMode === 'add' ? 'Tambah (+QTY)' : 'Set (=QTY)',
-        summary,
-        timestamp: new Date().toISOString(),
+    const totalQty = bulkParsedItems.reduce((s, it) => s + (Number(it.alokasiDcAwal) || 0), 0);
+
+    setReviewPayload({
+      title: 'Peninjauan Tempel Banyak Barang',
+      question: 'Apakah sudah benar?',
+      subtitle:
+        bulkStrategy === 'replace'
+          ? `Seluruh data Dashboard lama akan diganti dengan ${bulkParsedItems.length} barang ini (${allocationTargetLabel}).`
+          : `Daftar hasil tempel akan disimpan ke ${allocationTargetLabel} pada Dashboard.`,
+      confirmTone: 'blue',
+      confirmLabel: 'Ya, Sudah Benar & Simpan',
+      warnings:
+        bulkStrategy === 'replace'
+          ? ['Mode Ganti Semua aktif: seluruh data lama di Dashboard akan dihapus dan diganti daftar ini.']
+          : items.length > 0
+          ? [`Mode Gabungkan aktif: ${items.length} data lama di Dashboard akan tetap ada.`]
+          : [],
+      metadata: [
+        { label: 'Kolom Tujuan', value: allocationTargetLabel },
+        { label: 'Metode', value: bulkStrategy === 'replace' ? 'Ganti Semua' : 'Gabungkan' },
+        ...(bulkStrategy === 'merge'
+          ? [{ label: 'Mode Jika Ada', value: quickQtyMode === 'add' ? 'Tambah (+QTY)' : 'Timpa (=QTY)' }]
+          : []),
+        { label: 'Jumlah Baris', value: `${bulkParsedItems.length} barang`, emphasis: true },
+        { label: 'Total QTY', value: `${totalQty.toLocaleString('id-ID')} pcs`, emphasis: true },
+      ],
+      items: bulkParsedItems.map((it) => {
+        const existing = findExistingMatch(it);
+        return {
+          skuLabel: it.namaBarang,
+          codeLabel: [it.barcode, it.plu].filter(Boolean).join(' · ') || undefined,
+          qtyLabel: `${it.alokasiDcAwal.toLocaleString('id-ID')} pcs`,
+          extraLabel:
+            bulkStrategy === 'replace'
+              ? 'Ganti Semua'
+              : existing
+              ? `Update (Sisa ${existing.sisa})`
+              : 'Barang Baru',
+        };
+      }),
+      onConfirm: () => {
+        const executeBulkCommit = () => {
+          const { addedCount, updatedCount } = onCommitStructuredImport(
+            mappedItems,
+            mappedDateConfig,
+            bulkStrategy,
+            quickQtyMode
+          );
+          const summary =
+            bulkStrategy === 'replace'
+              ? `Mengganti seluruh data Dashboard dengan ${addedCount} barang ke ${allocationTargetLabel}.`
+              : `${addedCount} barang baru ditambahkan, ${updatedCount} barang diperbarui ke ${allocationTargetLabel}.`;
+          setSuccessMsg(`Berhasil menyimpan ${bulkParsedItems.length} baris dari daftar tempel: ${summary}`);
+          setHistory((prev) => [
+            {
+              id: `hist-${Date.now()}`,
+              fileName: `Tempel Daftar (${bulkParsedItems.length} baris)`,
+              sheetName: 'Input Ringkas',
+              mode:
+                bulkStrategy === 'replace'
+                  ? `Ganti Semua · ${allocationTargetLabel}`
+                  : `${allocationTargetLabel} · ${quickQtyMode === 'add' ? '+QTY' : 'Set QTY'}`,
+              summary,
+              timestamp: new Date().toISOString(),
+            },
+            ...prev,
+          ]);
+          setBulkPasteText('');
+          setReviewPayload(null);
+        };
+
+        if (bulkStrategy === 'replace' && requestAuthority) {
+          setReviewPayload(null);
+          requestAuthority('Ganti seluruh data Dashboard dengan daftar tempel', executeBulkCommit);
+        } else {
+          executeBulkCommit();
+        }
       },
-      ...prev,
-    ]);
-    setBulkPasteText('');
+    });
   };
 
   const handleAiCleanFromFile = async () => {
@@ -416,8 +680,16 @@ export const CsvExcelInputPanel: React.FC<CsvExcelInputPanelProps> = ({
       }
 
       setAiSummary(data.summary || `AI mengekstrak ${rawEntries.length} baris dari file.`);
+      const sortedAi = [...rawEntries].sort((a, b) =>
+        (a.namaBarang || '')
+          .trim()
+          .localeCompare((b.namaBarang || '').trim(), 'id-ID', {
+            sensitivity: 'base',
+            numeric: true,
+          })
+      );
       setAiEntries(
-        rawEntries.map((item, idx) => ({
+        sortedAi.map((item, idx) => ({
           ...item,
           id: `ai-csv-${Date.now()}-${idx}`,
           selected: true,
@@ -434,32 +706,56 @@ export const CsvExcelInputPanel: React.FC<CsvExcelInputPanelProps> = ({
 
   const handleCommitAiEntries = () => {
     if (selectedAiEntries.length === 0) return;
-    onApplyAiEntries(selectedAiEntries);
-    const summary = `${selectedAiEntries.length} transaksi stok diterapkan via pencocokan AI.`;
-    setSuccessMsg(`Berhasil memproses "${loadedFileName}": ${summary}`);
-    setHistory((prev) => [
-      {
-        id: `hist-${Date.now()}`,
-        fileName: loadedFileName || 'File Spreadsheet',
-        sheetName: selectedSheetName || 'Sheet1',
-        mode: 'AI Rapikan',
-        summary,
-        timestamp: new Date().toISOString(),
+    const totalQty = selectedAiEntries.reduce((s, e) => s + (Number(e.qty) || 0), 0);
+    setReviewPayload({
+      title: 'Peninjauan Hasil Pencocokan File',
+      question: 'Apakah sudah benar?',
+      subtitle: 'Pastikan seluruh baris hasil ekstraksi di bawah sudah sesuai sebelum diterapkan ke Dashboard.',
+      confirmTone: 'slate',
+      confirmLabel: 'Ya, Sudah Benar & Terapkan',
+      warnings: selectedAiEntries.filter((e) => e.warning).map((e) => `${e.namaBarang}: ${e.warning}`),
+      metadata: [
+        { label: 'Nama File', value: `${loadedFileName || 'File'} (${selectedSheetName || 'Sheet1'})` },
+        { label: 'Entri Dipilih', value: `${selectedAiEntries.length} baris`, emphasis: true },
+        { label: 'Total Qty', value: `${totalQty.toLocaleString('id-ID')} pcs`, emphasis: true },
+      ],
+      items: selectedAiEntries.map((e) => ({
+        skuLabel: e.namaBarang,
+        codeLabel: [e.barcode, e.plu].filter(Boolean).join(' · ') || undefined,
+        qtyLabel: `${e.qty.toLocaleString('id-ID')} pcs`,
+        extraLabel: `${ACTION_LABELS[e.actionType]}${e.dateSlot ? ` (${e.dateSlot})` : ''}`,
+        isWarning: Boolean(e.warning),
+      })),
+      onConfirm: () => {
+        onApplyAiEntries(selectedAiEntries);
+        const summary = `${selectedAiEntries.length} transaksi stok diterapkan via pencocokan AI.`;
+        setSuccessMsg(`Berhasil memproses "${loadedFileName}": ${summary}`);
+        setHistory((prev) => [
+          {
+            id: `hist-${Date.now()}`,
+            fileName: loadedFileName || 'File Spreadsheet',
+            sheetName: selectedSheetName || 'Sheet1',
+            mode: 'AI Rapikan',
+            summary,
+            timestamp: new Date().toISOString(),
+          },
+          ...prev,
+        ]);
+        setAiEntries([]);
+        setAiSummary(null);
+        setLoadedFileName(null);
+        setSheets([]);
+        setPreviewItems([]);
+        setPreviewDateConfig(null);
+        setReviewPayload(null);
       },
-      ...prev,
-    ]);
-    setAiEntries([]);
-    setAiSummary(null);
-    setLoadedFileName(null);
-    setSheets([]);
-    setPreviewItems([]);
-    setPreviewDateConfig(null);
+    });
   };
 
   const handleLoadBundledTemplate = async () => {
     setErrorMsg(null);
     await onResetToTemplate();
-    setSuccessMsg('Template asli TEMPLATE_KARTU_STOCK berhasil dimuat ulang ke Kartu Stok.');
+    setSuccessMsg('Template asli TEMPLATE_KARTU_STOCK berhasil dimuat ulang ke Dashboard.');
   };
 
   return (
@@ -468,7 +764,7 @@ export const CsvExcelInputPanel: React.FC<CsvExcelInputPanelProps> = ({
       <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div>
-            <h2 className="text-lg font-semibold text-slate-900">Input File CSV / Excel</h2>
+            <h2 className="text-lg font-semibold text-slate-900">Barang Masuk</h2>
             <p className="text-sm text-slate-600 mt-0.5">
               Cukup gunakan 4 kolom ringkas:{' '}
               <span className="font-medium text-slate-900">Barcode</span>,{' '}
@@ -509,6 +805,64 @@ export const CsvExcelInputPanel: React.FC<CsvExcelInputPanelProps> = ({
             >
               Input Barang Cepat (4 Kolom)
             </button>
+          </div>
+        </div>
+
+        {/* Sumber Barang Masuk Selector (Alokasi DC Awal / DC Tambahan / IBT + Tanggal) */}
+        <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 flex flex-col xl:flex-row xl:items-center justify-between gap-4">
+          <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+            <span className="text-xs font-semibold text-slate-700 whitespace-nowrap">
+              Sumber Barang Masuk:
+            </span>
+            <div className="flex flex-wrap items-center gap-1 p-1 bg-white border border-slate-200 rounded-lg">
+              {ALLOCATION_SOURCE_OPTIONS.map((opt) => (
+                <button
+                  key={opt.key}
+                  type="button"
+                  onClick={() => setAllocationSource(opt.key)}
+                  className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                    allocationSource === opt.key
+                      ? 'bg-slate-900 text-white'
+                      : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3">
+            {allocationSource !== 'DC_AWAL' ? (
+              <div className="flex items-center gap-2">
+                <label className="inline-flex items-center gap-1 text-xs font-medium text-slate-700 whitespace-nowrap">
+                  <Calendar className="w-3.5 h-3.5 text-slate-500" />
+                  Tanggal Masuk:
+                </label>
+                <input
+                  type="date"
+                  value={allocationDateIso}
+                  onChange={(e) => {
+                    if (e.target.value) setAllocationDateIso(e.target.value);
+                  }}
+                  className="px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-blue-600"
+                />
+                <span className="text-xs text-slate-600 whitespace-nowrap">
+                  → Kolom{' '}
+                  <strong className="font-mono text-slate-900">
+                    {allocationSource === 'DC_TAMBAHAN' ? 'DC Tambahan' : 'IBT'} {allocationDateSlot}
+                  </strong>
+                </span>
+              </div>
+            ) : (
+              <span className="text-xs text-slate-600">
+                Masuk ke kolom{' '}
+                <strong className="text-slate-900">
+                  Alokasi DC Awal ({dateConfig.dcAwalDate})
+                </strong>{' '}
+                di Dashboard
+              </span>
+            )}
           </div>
         </div>
 
@@ -652,6 +1006,13 @@ export const CsvExcelInputPanel: React.FC<CsvExcelInputPanelProps> = ({
                       </button>
                     </div>
                   </div>
+                  {items.length > 0 && (
+                    <span className="text-[11px] text-slate-500">
+                      {importStrategy === 'replace'
+                        ? `${items.length} data lama di Dashboard akan diganti seluruhnya.`
+                        : `${items.length} data lama di Dashboard tetap disimpan dan digabung.`}
+                    </span>
+                  )}
 
                   {detectedFormat === 'simple' && importStrategy === 'merge' && (
                     <div className="flex items-center gap-2">
@@ -822,18 +1183,19 @@ export const CsvExcelInputPanel: React.FC<CsvExcelInputPanelProps> = ({
                     className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2 text-sm font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 transition-colors whitespace-nowrap"
                   >
                     <Plus className="w-4 h-4" />
-                    Simpan
+                    Tinjau
                   </button>
                 </div>
               </div>
 
               {quickMatchedItem && (
                 <div className="text-xs text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-3.5 py-2 flex flex-wrap items-center gap-x-2 gap-y-1">
-                  <span className="font-semibold">Ditemukan di Kartu Stok:</span>
+                  <span className="font-semibold">Ditemukan di Dashboard:</span>
                   <span>{quickMatchedItem.namaBarang}</span>
                   <span aria-hidden="true">·</span>
                   <span className="font-mono tabular-nums">
-                    Sisa saat ini: {quickMatchedItem.sisa}
+                    DC: {quickMatchedItem.totalAlokasiDc} · IBT: {quickMatchedItem.totalAlokasiIbt} ·
+                    Sisa: {quickMatchedItem.sisa}
                   </span>
                 </div>
               )}
@@ -862,8 +1224,48 @@ export const CsvExcelInputPanel: React.FC<CsvExcelInputPanelProps> = ({
                   className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-blue-700 rounded-lg hover:bg-blue-800 disabled:opacity-40 transition-colors whitespace-nowrap shrink-0 self-start sm:self-auto"
                 >
                   <Check className="w-4 h-4" />
-                  Simpan {bulkParsedItems.length > 0 ? `${bulkParsedItems.length} Barang` : 'Daftar'}
+                  Tinjau {bulkParsedItems.length > 0 ? `${bulkParsedItems.length} Barang` : 'Daftar'} ke{' '}
+                  {allocationSource === 'DC_AWAL'
+                    ? 'DC Awal'
+                    : allocationSource === 'DC_TAMBAHAN'
+                    ? `DC Tambahan (${allocationDateSlot})`
+                    : `IBT (${allocationDateSlot})`}
                 </button>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2.5">
+                <span className="text-xs font-medium text-slate-700 whitespace-nowrap">Metode:</span>
+                <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
+                  <button
+                    type="button"
+                    onClick={() => setBulkStrategy('merge')}
+                    className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                      bulkStrategy === 'merge'
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Gabungkan
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setBulkStrategy('replace')}
+                    className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                      bulkStrategy === 'replace'
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Ganti Semua
+                  </button>
+                </div>
+                {items.length > 0 && (
+                  <span className="text-[11px] text-slate-500">
+                    {bulkStrategy === 'replace'
+                      ? `${items.length} data lama di Dashboard akan diganti seluruhnya.`
+                      : `${items.length} data lama di Dashboard tetap disimpan.`}
+                  </span>
+                )}
               </div>
 
               <textarea
@@ -948,7 +1350,7 @@ export const CsvExcelInputPanel: React.FC<CsvExcelInputPanelProps> = ({
             onClick={onNavigateToSheet}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-emerald-900 bg-white border border-emerald-300 rounded-lg hover:bg-emerald-100/50 transition-colors whitespace-nowrap shrink-0"
           >
-            Lihat Kartu Stok
+            Lihat Dashboard
             <ArrowRight className="w-3.5 h-3.5" />
           </button>
         </div>
@@ -982,7 +1384,7 @@ export const CsvExcelInputPanel: React.FC<CsvExcelInputPanelProps> = ({
                 className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-50"
               >
                 <Check className="w-4 h-4" />
-                Terapkan {selectedAiEntries.length} Entri AI
+                Tinjau {selectedAiEntries.length} Entri AI
               </button>
             </div>
           </div>
@@ -1133,8 +1535,10 @@ export const CsvExcelInputPanel: React.FC<CsvExcelInputPanelProps> = ({
               >
                 <Check className="w-4 h-4" />
                 {importStrategy === 'replace'
-                  ? `Ganti Kartu Stok (${selectedPreviewItems.length} Barang)`
-                  : `Simpan ke Kartu Stok (${selectedPreviewItems.length} Barang)`}
+                  ? `Tinjau & Ganti Dashboard (${selectedPreviewItems.length} Barang)`
+                  : detectedFormat === 'simple'
+                  ? `Tinjau & Simpan ke ${allocationTargetLabel} (${selectedPreviewItems.length} Barang)`
+                  : `Tinjau & Simpan ke Dashboard (${selectedPreviewItems.length} Barang)`}
               </button>
             </div>
           </div>
@@ -1343,10 +1747,10 @@ export const CsvExcelInputPanel: React.FC<CsvExcelInputPanelProps> = ({
                           {comp.sisa}
                         </td>
                         <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-700">
-                          {it.fisik ?? '—'}
+                          {comp.latestFisik ?? '—'}
                         </td>
                         <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-700">
-                          {it.soh ?? '—'}
+                          {comp.computedSoh}
                         </td>
                         <td
                           className={`py-2 px-3 text-right font-mono tabular-nums font-semibold ${
@@ -1413,6 +1817,8 @@ export const CsvExcelInputPanel: React.FC<CsvExcelInputPanelProps> = ({
           </div>
         </div>
       )}
+
+      <InputReviewModal review={reviewPayload} onClose={() => setReviewPayload(null)} />
     </div>
   );
 };

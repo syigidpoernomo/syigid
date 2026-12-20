@@ -15,7 +15,43 @@ export const DEFAULT_DATE_CONFIG: DateColumnsConfig = {
   dcTambahanDates: ['30/06/26', '01/07/26', '02/07/26', '03/07/26', '04/07/26'],
   ibtDates: ['28/06/26', '01/07/26', '02/07/26', '03/07/26', '04/07/26', '05/07/26'],
   outDates: ['01/07/25', '02/07/25', '03/07/25', '04/07/25', '05/07/25'],
+  fisikDates: ['01/07/25', '02/07/25', '03/07/25', '04/07/25', '05/07/25'],
 };
+
+export function getEffectiveFisikDates(dateConfig: DateColumnsConfig): string[] {
+  if (dateConfig.fisikDates && dateConfig.fisikDates.length > 0) {
+    return dateConfig.fisikDates;
+  }
+  if (dateConfig.outDates && dateConfig.outDates.length > 0) {
+    return dateConfig.outDates;
+  }
+  return DEFAULT_DATE_CONFIG.fisikDates || ['01/07/25'];
+}
+
+export function getLatestFisikInfo(
+  item: StockItem,
+  dateConfig: DateColumnsConfig
+): { value: number | null; dateSlot: string | null } {
+  const byDate = item.fisikByDate;
+  if (byDate) {
+    const orderedDates = getEffectiveFisikDates(dateConfig);
+    for (let i = orderedDates.length - 1; i >= 0; i--) {
+      const d = orderedDates[i];
+      const v = byDate[d];
+      if (typeof v === 'number' && Number.isFinite(v)) {
+        return { value: v, dateSlot: d };
+      }
+    }
+    const extraEntries = Object.entries(byDate).filter(
+      ([, v]) => typeof v === 'number' && Number.isFinite(v)
+    );
+    if (extraEntries.length > 0) {
+      const [lastDate, lastVal] = extraEntries[extraEntries.length - 1];
+      return { value: lastVal, dateSlot: lastDate };
+    }
+  }
+  return { value: item.fisik ?? null, dateSlot: null };
+}
 
 /** Converts 'YYYY-MM-DD' to 'DD/MM/YY' */
 export function formatIsoToSlot(isoDate: string): string {
@@ -96,6 +132,43 @@ function remapBucketToNewDates(
   return next;
 }
 
+function remapFisikBucketToNewDates(
+  bucket: Record<string, number> | undefined,
+  oldDates: string[],
+  newDates: string[]
+): Record<string, number> {
+  if (!bucket || newDates.length === 0) return {};
+  const next: Record<string, number> = {};
+  const consumed = new Set<string>();
+
+  for (const d of newDates) {
+    if (typeof bucket[d] === 'number' && Number.isFinite(bucket[d])) {
+      next[d] = bucket[d];
+      consumed.add(d);
+    }
+  }
+
+  oldDates.forEach((oldDate, idx) => {
+    const val = bucket[oldDate];
+    if (typeof val !== 'number' || !Number.isFinite(val) || consumed.has(oldDate)) return;
+    const targetDate = newDates[Math.min(idx, newDates.length - 1)];
+    if (next[targetDate] === undefined) {
+      next[targetDate] = val;
+    }
+    consumed.add(oldDate);
+  });
+
+  for (const [k, val] of Object.entries(bucket)) {
+    if (typeof val !== 'number' || !Number.isFinite(val) || consumed.has(k)) continue;
+    const targetDate = newDates[0];
+    if (next[targetDate] === undefined) {
+      next[targetDate] = val;
+    }
+  }
+
+  return next;
+}
+
 export function applyEventDateSchedule(
   currentItems: StockItem[],
   currentConfig: DateColumnsConfig,
@@ -109,6 +182,7 @@ export function applyEventDateSchedule(
     return { nextItems: currentItems, nextDateConfig: currentConfig };
   }
 
+  const oldFisikDates = getEffectiveFisikDates(currentConfig);
   const nextDateConfig: DateColumnsConfig = {
     eventName: payload.eventName.trim(),
     eventStartDate: payload.startIso <= payload.endIso ? payload.startIso : payload.endIso,
@@ -117,6 +191,7 @@ export function applyEventDateSchedule(
     dcTambahanDates: [...slots],
     ibtDates: [...slots],
     outDates: [...slots],
+    fisikDates: [...slots],
   };
 
   const nowIso = new Date().toISOString();
@@ -133,6 +208,11 @@ export function applyEventDateSchedule(
       nextDateConfig.ibtDates
     ),
     out: remapBucketToNewDates(item.out, currentConfig.outDates, nextDateConfig.outDates),
+    fisikByDate: remapFisikBucketToNewDates(
+      item.fisikByDate,
+      oldFisikDates,
+      nextDateConfig.fisikDates || slots
+    ),
     updatedAt: nowIso,
   }));
 
@@ -152,6 +232,7 @@ export const INITIAL_TEMPLATE_ITEMS: StockItem[] = [
     out: { '01/07/25': 5 },
     sales: null,
     fisik: null,
+    fisikByDate: {},
     soh: 10,
     updatedAt: new Date().toISOString(),
   },
@@ -176,10 +257,12 @@ export function computeStockItem(item: StockItem, dateConfig: DateColumnsConfig)
   const totalItem = totalAlokasiDc + totalAlokasiIbt;
   const totalOut = Object.values(item.out).reduce((acc, v) => acc + (Number(v) || 0), 0);
   const sisa = totalItem - totalOut;
-  const selisih =
-    item.fisik === null && item.soh === null
-      ? 0
-      : (Number(item.fisik) || 0) - (Number(item.soh) || 0);
+  // SOH = Total Item (Alokasi Awal + Alokasi DC Tambahan + Alokasi IBT) dikurangi Sales
+  const computedSoh = totalItem - (Number(item.sales) || 0);
+  const { value: latestFisik, dateSlot: latestFisikDate } = getLatestFisikInfo(item, dateConfig);
+  const effectiveFisikAkhir =
+    item.fisikAkhir !== undefined && item.fisikAkhir !== null ? item.fisikAkhir : latestFisik;
+  const selisih = effectiveFisikAkhir === null ? 0 : effectiveFisikAkhir - computedSoh;
 
   return {
     ...item,
@@ -188,6 +271,10 @@ export function computeStockItem(item: StockItem, dateConfig: DateColumnsConfig)
     totalItem,
     totalOut,
     sisa,
+    computedSoh,
+    latestFisik,
+    latestFisikDate,
+    effectiveFisikAkhir,
     selisih,
   };
 }
@@ -312,6 +399,7 @@ export function parseTemplateMatrix(rows: unknown[][]): {
   const idxOutStart = headerRow.findIndex((h) => h === 'OUT');
   const idxSisa = headerRow.findIndex((h) => h === 'SISA');
   const idxSales = headerRow.findIndex((h) => h === 'SALES');
+  const idxFisikAkhir = headerRow.findIndex((h) => h === 'FISIK AKHIR');
   const idxFisik = headerRow.findIndex((h) => h === 'FISIK');
   const idxSoh = headerRow.findIndex((h) => h === 'SOH');
 
@@ -373,8 +461,20 @@ export function parseTemplateMatrix(rows: unknown[][]): {
       }
 
       if (!nama && !barcode && !plu) continue;
+      const rawKey = (plu || barcode || nama || `row-${items.length + 1}`)
+        .trim()
+        .replace(/[^a-zA-Z0-9_-]/g, '_')
+        .replace(/_+/g, '_')
+        .slice(0, 80);
+      const baseId = `sku-${rawKey || items.length + 1}`;
+      let safeParsedId = baseId;
+      let dupSuffix = 2;
+      while (items.some((it) => it.id === safeParsedId)) {
+        safeParsedId = `${baseId}-${dupSuffix}`;
+        dupSuffix += 1;
+      }
       items.push({
-        id: `sku-${plu || barcode || r}-${Date.now()}-${r}`,
+        id: safeParsedId,
         no: items.length + 1,
         barcode,
         plu,
@@ -425,12 +525,33 @@ export function parseTemplateMatrix(rows: unknown[][]): {
     }
   }
 
+  const fisikCols: Array<{ col: number; label: string }> = [];
+  const fisikBoundary = idxFisikAkhir > idxFisik ? idxFisikAkhir : idxSoh;
+  if (idxFisik >= 0 && fisikBoundary > idxFisik) {
+    for (let c = idxFisik; c < fisikBoundary; c++) {
+      const label = dateRow[c] || '';
+      if (label || c === idxFisik) {
+        fisikCols.push({
+          col: c,
+          label: label || (outCols[0]?.label || DEFAULT_DATE_CONFIG.outDates[0]),
+        });
+      }
+    }
+  }
+
+  const parsedOutDates =
+    outCols.length > 0 ? outCols.map((c) => c.label) : [...DEFAULT_DATE_CONFIG.outDates];
+
   const dateConfig: DateColumnsConfig = {
     dcAwalDate,
     dcTambahanDates:
       dcTambahanCols.length > 0 ? dcTambahanCols.map((c) => c.label) : [...DEFAULT_DATE_CONFIG.dcTambahanDates],
     ibtDates: ibtCols.length > 0 ? ibtCols.map((c) => c.label) : [...DEFAULT_DATE_CONFIG.ibtDates],
-    outDates: outCols.length > 0 ? outCols.map((c) => c.label) : [...DEFAULT_DATE_CONFIG.outDates],
+    outDates: parsedOutDates,
+    fisikDates:
+      fisikCols.length > 1
+        ? fisikCols.map((c) => c.label)
+        : [...parsedOutDates],
   };
 
   const items: StockItem[] = [];
@@ -461,10 +582,40 @@ export function parseTemplateMatrix(rows: unknown[][]): {
       if (val !== 0) out[col.label] = val;
     }
 
+    const fisikByDate: Record<string, number> = {};
+    let latestFisikParsed: number | null = null;
+    if (fisikCols.length > 1) {
+      for (const col of fisikCols) {
+        const val = toNullableNumber(row[col.col]);
+        if (val !== null) {
+          fisikByDate[col.label] = val;
+          latestFisikParsed = val;
+        }
+      }
+    } else if (idxFisik >= 0) {
+      latestFisikParsed = toNullableNumber(row[idxFisik]);
+      if (latestFisikParsed !== null && dateConfig.fisikDates?.[0]) {
+        fisikByDate[dateConfig.fisikDates[0]] = latestFisikParsed;
+      }
+    }
+
     const parsedNo = idxNo >= 0 ? toNumberOrZero(row[idxNo]) : 0;
 
+    const rawKey = (plu || barcode || namaBarang || `row-${items.length + 1}`)
+      .trim()
+      .replace(/[^a-zA-Z0-9_-]/g, '_')
+      .replace(/_+/g, '_')
+      .slice(0, 80);
+    const baseId = `sku-${rawKey || items.length + 1}`;
+    let safeParsedId = baseId;
+    let dupSuffix = 2;
+    while (items.some((it) => it.id === safeParsedId)) {
+      safeParsedId = `${baseId}-${dupSuffix}`;
+      dupSuffix += 1;
+    }
+
     items.push({
-      id: `sku-${plu || barcode || items.length + 1}-${r}`,
+      id: safeParsedId,
       no: parsedNo > 0 ? parsedNo : items.length + 1,
       barcode,
       plu,
@@ -474,7 +625,9 @@ export function parseTemplateMatrix(rows: unknown[][]): {
       alokasiIbt,
       out,
       sales: idxSales >= 0 ? toNullableNumber(row[idxSales]) : null,
-      fisik: idxFisik >= 0 ? toNullableNumber(row[idxFisik]) : null,
+      fisik: latestFisikParsed,
+      fisikByDate,
+      fisikAkhir: idxFisikAkhir >= 0 ? toNullableNumber(row[idxFisikAkhir]) : null,
       soh: idxSoh >= 0 ? toNullableNumber(row[idxSoh]) : null,
       updatedAt: new Date().toISOString(),
     });
@@ -494,6 +647,8 @@ export function buildTemplateMatrix(
   const dcTambCount = Math.max(1, dateConfig.dcTambahanDates.length);
   const ibtCount = Math.max(1, dateConfig.ibtDates.length);
   const outCount = Math.max(1, dateConfig.outDates.length);
+  const fisikDates = getEffectiveFisikDates(dateConfig);
+  const fisikCount = Math.max(1, fisikDates.length);
 
   // Column indices
   const colDcAwal = 4;
@@ -508,8 +663,10 @@ export function buildTemplateMatrix(
   const colOutEnd = colOutStart + outCount - 1;
   const colSisa = colOutEnd + 1;
   const colSales = colSisa + 1;
-  const colFisik = colSales + 1;
-  const colSoh = colFisik + 1;
+  const colFisikStart = colSales + 1;
+  const colFisikEnd = colFisikStart + fisikCount - 1;
+  const colFisikAkhir = colFisikEnd + 1;
+  const colSoh = colFisikAkhir + 1;
   const colSelisih = colSoh + 1;
 
   const totalCols = colSelisih + 1;
@@ -528,7 +685,8 @@ export function buildTemplateMatrix(
   row1[colOutStart] = 'OUT';
   row1[colSisa] = 'SISA';
   row1[colSales] = 'SALES';
-  row1[colFisik] = 'FISIK';
+  row1[colFisikStart] = 'FISIK';
+  row1[colFisikAkhir] = 'FISIK AKHIR';
   row1[colSoh] = 'SOH';
   row1[colSelisih] = 'SELISIH';
 
@@ -542,6 +700,9 @@ export function buildTemplateMatrix(
   });
   dateConfig.outDates.forEach((d, idx) => {
     row2[colOutStart + idx] = d;
+  });
+  fisikDates.forEach((d, idx) => {
+    row2[colFisikStart + idx] = d;
   });
 
   const row3: (string | number)[] = Array(totalCols).fill('');
@@ -592,12 +753,26 @@ export function buildTemplateMatrix(
     }
 
     r[colSales] = item.sales !== null ? item.sales : '';
-    r[colFisik] = item.fisik !== null ? item.fisik : '';
-    r[colSoh] = item.soh !== null ? item.soh : '';
+
+    fisikDates.forEach((d, idx) => {
+      const v = item.fisikByDate?.[d];
+      if (typeof v === 'number' && Number.isFinite(v)) {
+        r[colFisikStart + idx] = v;
+      } else if (idx === 0 && !item.fisikByDate && item.fisik !== null) {
+        r[colFisikStart + idx] = item.fisik;
+      } else {
+        r[colFisikStart + idx] = '';
+      }
+    });
+
+    r[colFisikAkhir] =
+      computed.effectiveFisikAkhir !== null ? computed.effectiveFisikAkhir : '';
 
     if (withFormulas) {
-      r[colSelisih] = `=${colIndexToLetter(colFisik)}${excelRow}-${colIndexToLetter(colSoh)}${excelRow}`;
+      r[colSoh] = `=${colIndexToLetter(colTotalItem)}${excelRow}-${colIndexToLetter(colSales)}${excelRow}`;
+      r[colSelisih] = `=${colIndexToLetter(colFisikAkhir)}${excelRow}-${colIndexToLetter(colSoh)}${excelRow}`;
     } else {
+      r[colSoh] = computed.computedSoh;
       r[colSelisih] = computed.selisih;
     }
 
@@ -633,6 +808,23 @@ export async function readSpreadsheetWorkbook(file: File): Promise<{
   return { fileName: file.name, sheets };
 }
 
+/**
+ * Sorts stock items alphabetically (A -> Z, natural numeric order) by namaBarang
+ * (falling back to barcode/plu) and re-numbers `no` sequentially from 1.
+ */
+export function sortStockItemsAlphabetically(items: StockItem[]): StockItem[] {
+  const sorted = [...items].sort((a, b) => {
+    const nameA = (a.namaBarang || '').trim();
+    const nameB = (b.namaBarang || '').trim();
+    const cmp = nameA.localeCompare(nameB, 'id-ID', { sensitivity: 'base', numeric: true });
+    if (cmp !== 0) return cmp;
+    const codeA = (a.barcode || a.plu || '').trim();
+    const codeB = (b.barcode || b.plu || '').trim();
+    return codeA.localeCompare(codeB, 'id-ID', { sensitivity: 'base', numeric: true });
+  });
+  return sorted.map((it, idx) => ({ ...it, no: idx + 1 }));
+}
+
 export function mergeStockItems(
   currentItems: StockItem[],
   currentDateConfig: DateColumnsConfig,
@@ -647,7 +839,7 @@ export function mergeStockItems(
   updatedCount: number;
 } {
   if (strategy === 'replace') {
-    const numbered = incomingItems.map((it, idx) => ({ ...it, no: idx + 1 }));
+    const numbered = sortStockItemsAlphabetically(incomingItems);
     return {
       nextItems: numbered,
       nextDateConfig: incomingDateConfig,
@@ -657,12 +849,19 @@ export function mergeStockItems(
   }
 
   const nextDateConfig: DateColumnsConfig = {
+    ...currentDateConfig,
     dcAwalDate: currentDateConfig.dcAwalDate || incomingDateConfig.dcAwalDate,
     dcTambahanDates: Array.from(
       new Set([...currentDateConfig.dcTambahanDates, ...incomingDateConfig.dcTambahanDates])
     ),
     ibtDates: Array.from(new Set([...currentDateConfig.ibtDates, ...incomingDateConfig.ibtDates])),
     outDates: Array.from(new Set([...currentDateConfig.outDates, ...incomingDateConfig.outDates])),
+    fisikDates: Array.from(
+      new Set([
+        ...getEffectiveFisikDates(currentDateConfig),
+        ...getEffectiveFisikDates(incomingDateConfig),
+      ])
+    ),
   };
 
   const nextItems: StockItem[] = currentItems.map((item) => ({
@@ -670,6 +869,7 @@ export function mergeStockItems(
     alokasiDcTambahan: { ...item.alokasiDcTambahan },
     alokasiIbt: { ...item.alokasiIbt },
     out: { ...item.out },
+    fisikByDate: { ...(item.fisikByDate || {}) },
   }));
 
   let addedCount = 0;
@@ -695,9 +895,17 @@ export function mergeStockItems(
     }
 
     if (idx < 0) {
+      const cleanCode = (incomingCode || '').trim().replace(/[^a-zA-Z0-9_-]/g, '_');
+      const baseId = cleanCode ? `sku-${cleanCode}` : `sku-${Date.now()}-${nextItems.length + 1}`;
+      let safeNewId = baseId;
+      let suffix = 2;
+      while (nextItems.some((it) => it.id === safeNewId)) {
+        safeNewId = `${baseId}-${suffix}`;
+        suffix += 1;
+      }
       nextItems.push({
         ...incoming,
-        id: `sku-${incomingCode || Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        id: safeNewId,
         no: nextItems.length + 1,
         updatedAt: nowIso,
       });
@@ -713,27 +921,37 @@ export function mergeStockItems(
             : incoming.alokasiDcAwal;
       }
       for (const [d, v] of Object.entries(incoming.alokasiDcTambahan)) {
-        if (v) existing.alokasiDcTambahan[d] = (existing.alokasiDcTambahan[d] || 0) + v;
+        if (v) {
+          existing.alokasiDcTambahan[d] =
+            simpleQtyMode === 'add' ? (existing.alokasiDcTambahan[d] || 0) + v : v;
+        }
       }
       for (const [d, v] of Object.entries(incoming.alokasiIbt)) {
-        if (v) existing.alokasiIbt[d] = (existing.alokasiIbt[d] || 0) + v;
+        if (v) {
+          existing.alokasiIbt[d] =
+            simpleQtyMode === 'add' ? (existing.alokasiIbt[d] || 0) + v : v;
+        }
       }
       for (const [d, v] of Object.entries(incoming.out)) {
         if (v) existing.out[d] = (existing.out[d] || 0) + v;
       }
       if (incoming.sales !== null) existing.sales = incoming.sales;
       if (incoming.fisik !== null) existing.fisik = incoming.fisik;
+      if (incoming.fisikByDate) {
+        existing.fisikByDate = { ...(existing.fisikByDate || {}), ...incoming.fisikByDate };
+      }
+      if (incoming.fisikAkhir !== undefined && incoming.fisikAkhir !== null) {
+        existing.fisikAkhir = incoming.fisikAkhir;
+      }
       if (incoming.soh !== null) existing.soh = incoming.soh;
       existing.updatedAt = nowIso;
       updatedCount += 1;
     }
   }
 
-  nextItems.forEach((it, i) => {
-    it.no = i + 1;
-  });
+  const sortedItems = sortStockItemsAlphabetically(nextItems);
 
-  return { nextItems, nextDateConfig, addedCount, updatedCount };
+  return { nextItems: sortedItems, nextDateConfig, addedCount, updatedCount };
 }
 
 /**
@@ -1279,10 +1497,12 @@ export function applyAiEntriesToStock(
   newOutbounds: OutboundRecord[];
 } {
   const nextDateConfig: DateColumnsConfig = {
+    ...currentDateConfig,
     dcAwalDate: currentDateConfig.dcAwalDate,
     dcTambahanDates: [...currentDateConfig.dcTambahanDates],
     ibtDates: [...currentDateConfig.ibtDates],
     outDates: [...currentDateConfig.outDates],
+    fisikDates: [...getEffectiveFisikDates(currentDateConfig)],
   };
 
   const nextItems: StockItem[] = currentItems.map((item) => ({
@@ -1290,6 +1510,7 @@ export function applyAiEntriesToStock(
     alokasiDcTambahan: { ...item.alokasiDcTambahan },
     alokasiIbt: { ...item.alokasiIbt },
     out: { ...item.out },
+    fisikByDate: { ...(item.fisikByDate || {}) },
   }));
 
   const newOutbounds: OutboundRecord[] = [];
@@ -1390,6 +1611,13 @@ export function applyAiEntriesToStock(
         break;
       }
       case 'FISIK': {
+        const fisikDates = nextDateConfig.fisikDates || getEffectiveFisikDates(nextDateConfig);
+        const slot = entry.dateSlot.trim() || fisikDates[0] || '01/07/25';
+        if (!fisikDates.includes(slot)) {
+          fisikDates.push(slot);
+        }
+        nextDateConfig.fisikDates = fisikDates;
+        item.fisikByDate = { ...(item.fisikByDate || {}), [slot]: qty };
         item.fisik = qty;
         break;
       }
@@ -1400,9 +1628,7 @@ export function applyAiEntriesToStock(
     }
   }
 
-  nextItems.forEach((it, idx) => {
-    it.no = idx + 1;
-  });
+  const sortedItems = sortStockItemsAlphabetically(nextItems);
 
-  return { nextItems, nextDateConfig, newOutbounds };
+  return { nextItems: sortedItems, nextDateConfig, newOutbounds };
 }

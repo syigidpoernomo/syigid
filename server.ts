@@ -90,6 +90,132 @@ async function createServer() {
     res.json({ ok: true });
   });
 
+  // 0. Google Maps Static API proxy for Transporter route PNG/PDF export (avoids canvas CORS taint; never cached permanently)
+  app.post('/api/maps/static-route', async (req: Request, res: Response) => {
+    try {
+      const apiKey =
+        process.env.VITE_GOOGLE_MAPS_API_KEY || process.env.GOOGLE_MAPS_API_KEY || '';
+      if (!apiKey) {
+        return res.status(503).json({
+          error: 'Google Maps API Key belum dikonfigurasi di server.',
+          code: 'NO_API_KEY',
+        });
+      }
+
+      const {
+        originLat,
+        originLng,
+        destLat,
+        destLng,
+        currentLat,
+        currentLng,
+        encodedPolyline,
+        maptype = 'roadmap',
+      } = req.body as {
+        originLat?: number;
+        originLng?: number;
+        destLat?: number;
+        destLng?: number;
+        currentLat?: number;
+        currentLng?: number;
+        encodedPolyline?: string;
+        maptype?: string;
+      };
+
+      const isValidLat = (v: unknown): v is number =>
+        typeof v === 'number' && Number.isFinite(v) && v >= -90 && v <= 90;
+      const isValidLng = (v: unknown): v is number =>
+        typeof v === 'number' && Number.isFinite(v) && v >= -180 && v <= 180;
+
+      if (
+        !isValidLat(originLat) ||
+        !isValidLng(originLng) ||
+        !isValidLat(destLat) ||
+        !isValidLng(destLng)
+      ) {
+        return res.status(400).json({
+          error: 'Koordinat titik asal dan tujuan tidak valid.',
+        });
+      }
+
+      const safeMapType =
+        maptype === 'hybrid' || maptype === 'satellite' || maptype === 'terrain'
+          ? maptype
+          : 'roadmap';
+
+      const params = new URLSearchParams({
+        size: '640x360',
+        scale: '2',
+        format: 'png',
+        maptype: safeMapType,
+        language: 'id',
+        region: 'ID',
+        key: apiKey,
+        solution_id: 'gmp_mcp_codeassist_v1_aistudio',
+      });
+
+      const oCoord = `${originLat.toFixed(6)},${originLng.toFixed(6)}`;
+      const dCoord = `${destLat.toFixed(6)},${destLng.toFixed(6)}`;
+
+      // Markers: A = Origin (slate), B = Destination (emerald), optional K = Courier GPS (blue)
+      params.append('markers', `color:0x0f172a|label:A|${oCoord}`);
+      params.append('markers', `color:0x047857|label:B|${dCoord}`);
+
+      if (isValidLat(currentLat) && isValidLng(currentLng) && (currentLat !== 0 || currentLng !== 0)) {
+        params.append(
+          'markers',
+          `size:mid|color:0x1d4ed8|label:K|${currentLat.toFixed(6)},${currentLng.toFixed(6)}`
+        );
+      }
+
+      const cleanPoly =
+        typeof encodedPolyline === 'string' && encodedPolyline.trim().length > 0
+          ? encodedPolyline.trim().slice(0, 6000)
+          : '';
+
+      if (cleanPoly) {
+        params.append('path', `color:0x1d4ed8ff|weight:5|enc:${cleanPoly}`);
+      } else {
+        params.append('path', `color:0x1d4ed8ff|weight:4|geodesic:true|${oCoord}|${dCoord}`);
+      }
+
+      const staticUrl = `https://maps.googleapis.com/maps/api/staticmap?${params.toString()}`;
+      const upstream = await fetch(staticUrl);
+
+      if (!upstream.ok) {
+        const errText = await upstream.text().catch(() => '');
+        const quotaHit =
+          upstream.status === 429 ||
+          errText.toLowerCase().includes('quota') ||
+          errText.includes('OVER_QUERY_LIMIT');
+        return res.status(upstream.status === 429 ? 429 : 502).json({
+          error: quotaHit
+            ? 'Kuota Google Maps Static API sedang penuh.'
+            : 'Maps Static API belum aktif atau menolak permintaan pada API key ini.',
+          quotaExceeded: quotaHit,
+          status: upstream.status,
+        });
+      }
+
+      const contentType = upstream.headers.get('content-type') || 'image/png';
+      if (!contentType.startsWith('image/')) {
+        return res.status(502).json({
+          error: 'Google Maps Static API tidak mengembalikan gambar peta.',
+        });
+      }
+
+      const arrayBuf = await upstream.arrayBuffer();
+      res.setHeader('Content-Type', contentType);
+      res.setHeader('Cache-Control', 'no-store');
+      return res.send(Buffer.from(arrayBuf));
+    } catch (err) {
+      console.error('[Maps static-route proxy error]', err);
+      return res.status(500).json({
+        error: 'Gagal memuat gambar rute dari Google Maps Static API.',
+      });
+    }
+  });
+
   // 1. AI Stock Auto-Input Parser (Text & Multimodal Image)
   app.post('/api/ai/parse-stock', async (req: Request, res: Response) => {
     try {
@@ -281,7 +407,9 @@ ${rawText.trim() || '(Lihat gambar terlampir untuk mengekstrak seluruh baris bar
           sisa: number;
           sales: number | null;
           fisik: number | null;
+          latestFisik?: number | null;
           soh: number | null;
+          computedSoh?: number;
           selisih: number;
         }>;
       };
@@ -295,7 +423,7 @@ ${rawText.trim() || '(Lihat gambar terlampir untuk mengekstrak seluruh baris bar
         .slice(0, 150)
         .map(
           (i) =>
-            `#${i.no} | PLU:${i.plu} | Barcode:${i.barcode} | ${i.namaBarang} | TotalItem:${i.totalItem} | Out:${i.totalOut} | Sisa:${i.sisa} | Sales:${i.sales ?? '-'} | Fisik:${i.fisik ?? '-'} | SOH:${i.soh ?? '-'} | Selisih:${i.selisih}`
+            `#${i.no} | PLU:${i.plu} | Barcode:${i.barcode} | ${i.namaBarang} | TotalItem:${i.totalItem} | Out:${i.totalOut} | Sisa:${i.sisa} | Sales:${i.sales ?? '-'} | Fisik:${i.latestFisik ?? i.fisik ?? '-'} | SOH:${i.computedSoh ?? i.soh ?? '-'} | Selisih:${i.selisih}`
         )
         .join('\n');
 
@@ -346,12 +474,26 @@ ${snapshot}`,
 
   // Dev vs Prod static serving
   if (process.env.NODE_ENV !== 'production') {
-    const { createServer: createViteServer } = await import('vite');
-    const vite = await createViteServer({
-      server: { middlewareMode: true },
-      appType: 'spa',
+    const viteReady = (async () => {
+      const { createServer: createViteServer } = await import('vite');
+      const vite = await createViteServer({
+        server: { middlewareMode: true, allowedHosts: true },
+        appType: 'spa',
+      });
+      return vite.middlewares;
+    })().catch((err) => {
+      console.error('Failed to initialize Vite dev middleware:', err);
+      throw err;
     });
-    app.use(vite.middlewares);
+
+    app.use(async (req: Request, res: Response, next) => {
+      try {
+        const middlewares = await viteReady;
+        middlewares(req, res, next);
+      } catch (err) {
+        next(err);
+      }
+    });
   } else {
     const distPath = path.resolve(__dirname, 'dist');
     app.use(express.static(distPath));

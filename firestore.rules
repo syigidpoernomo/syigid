@@ -1,0 +1,1504 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // Global Primitives & RBAC Helpers (Denial-of-Wallet Ordered)
+    // =========================================================================
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isOwner(uid) {
+      return isVerified() && request.auth.uid == uid;
+    }
+
+    function isBootstrappedSuperAdmin() {
+      return isVerified() &&
+        request.auth.token.email is string &&
+        request.auth.token.email.lower() == 'syigidpoernomo@gmail.com';
+    }
+
+    function hasUserDoc() {
+      return exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function userDoc() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function isActiveUser() {
+      return isVerified() && hasUserDoc() && userDoc().isActive == true;
+    }
+
+    function isSuperAdmin() {
+      return isBootstrappedSuperAdmin() || (isActiveUser() && userDoc().role == 'SUPER_ADMIN');
+    }
+
+    function isAdminToko() {
+      return isActiveUser() && userDoc().role == 'ADMIN_GUDANG_TOKO';
+    }
+
+    function isStaffEvent() {
+      return isActiveUser() && userDoc().role == 'STAFF_GUDANG_EVENT';
+    }
+
+    function isSupervisorEvent() {
+      return isActiveUser() && userDoc().role == 'SUPERVISOR_EVENT';
+    }
+
+    function isStaffBooth() {
+      return isActiveUser() && userDoc().role == 'STAFF_BOOTH';
+    }
+
+    function isTransporter() {
+      return isActiveUser() && userDoc().role == 'TRANSPORTER';
+    }
+
+    function isActiveStaff() {
+      return isSuperAdmin() || (
+        isActiveUser() &&
+        userDoc().role in [
+          'SUPER_ADMIN',
+          'ADMIN_GUDANG_TOKO',
+          'STAFF_GUDANG_EVENT',
+          'SUPERVISOR_EVENT',
+          'STAFF_BOOTH',
+          'TRANSPORTER'
+        ]
+      );
+    }
+
+    function isCentralWarehouseOrSupervisor() {
+      return isSuperAdmin() || isAdminToko() || isStaffEvent() || isSupervisorEvent();
+    }
+
+    function isAssignedBooth(locId) {
+      return isStaffBooth() && locId in userDoc().assignedBoothIds;
+    }
+
+    function isScopedEventStaff() {
+      return isStaffEvent() && userDoc().assignedBoothIds is list && userDoc().assignedBoothIds.size() > 0;
+    }
+
+    function isUnscopedEventStaff() {
+      return isStaffEvent() && (!(userDoc().assignedBoothIds is list) || userDoc().assignedBoothIds.size() == 0);
+    }
+
+    function canEventStaffAccessBooth(locId) {
+      return isUnscopedEventStaff() || (isScopedEventStaff() && locId in userDoc().assignedBoothIds);
+    }
+
+    function isValidOrgScope(val) {
+      return val is string && val == 'kartustok-internal';
+    }
+
+    function isValidRole(role) {
+      return role is string && role in [
+        'SUPER_ADMIN',
+        'ADMIN_GUDANG_TOKO',
+        'STAFF_GUDANG_EVENT',
+        'SUPERVISOR_EVENT',
+        'STAFF_BOOTH',
+        'TRANSPORTER',
+        'PENDING'
+      ];
+    }
+
+    function isValidStringList(listVal, maxLen, maxItemLen) {
+      return listVal is list &&
+        listVal.size() <= maxLen &&
+        (listVal.size() == 0 || (listVal[0] is string && listVal[0].size() >= 1 && listVal[0].size() <= maxItemLen));
+    }
+
+    function isValidOptionalEventFields(data) {
+      return (!('eventId' in data) || data.eventId == null || (data.eventId is string && data.eventId.size() <= 64)) &&
+        (!('eventName' in data) || data.eventName == null || (data.eventName is string && data.eventName.size() <= 140)) &&
+        (!('eventCode' in data) || data.eventCode == null || (data.eventCode is string && data.eventCode.size() <= 32));
+    }
+
+    // =========================================================================
+    // Entity Validation Blueprints (Anti-Update-Gap)
+    // =========================================================================
+
+    function isValidUserProfile(data) {
+      return data.keys().hasAll([
+          'uid', 'email', 'displayName', 'role', 'assignedBoothIds', 'isActive', 'orgScope', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'email', 'displayName', 'role', 'assignedBoothIds', 'isActive', 'orgScope', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.uid) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 200 &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
+        isValidRole(data.role) &&
+        isValidStringList(data.assignedBoothIds, 20, 64) &&
+        data.isActive is bool &&
+        isValidOrgScope(data.orgScope) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidOptionalClosingSummary(data) {
+      return !('closingSummary' in data) || data.closingSummary == null || (
+        data.closingSummary is map &&
+        data.closingSummary.keys().hasAll(['closedAt', 'closedByUid', 'closedByName', 'totalOpnamePhysical', 'totalDiscrepancy', 'totalReturnedToToko', 'finalReportNotes']) &&
+        data.closingSummary.keys().hasOnly(['closedAt', 'closedByUid', 'closedByName', 'approvedByUid', 'approvedByName', 'totalOpnamePhysical', 'totalDiscrepancy', 'totalReturnedToToko', 'finalReportNotes']) &&
+        data.closingSummary.closedAt is string && data.closingSummary.closedAt.size() >= 8 && data.closingSummary.closedAt.size() <= 40 &&
+        isValidId(data.closingSummary.closedByUid) &&
+        data.closingSummary.closedByName is string && data.closingSummary.closedByName.size() >= 1 && data.closingSummary.closedByName.size() <= 120 &&
+        (!('approvedByUid' in data.closingSummary) || (data.closingSummary.approvedByUid is string && data.closingSummary.approvedByUid.size() <= 128)) &&
+        (!('approvedByName' in data.closingSummary) || (data.closingSummary.approvedByName is string && data.closingSummary.approvedByName.size() <= 120)) &&
+        data.closingSummary.totalOpnamePhysical is number &&
+        data.closingSummary.totalDiscrepancy is number &&
+        data.closingSummary.totalReturnedToToko is number &&
+        data.closingSummary.finalReportNotes is string && data.closingSummary.finalReportNotes.size() <= 400
+      );
+    }
+
+    function isValidEvent(data) {
+      return data.keys().hasAll([
+          'id', 'code', 'name', 'location', 'startDate', 'endDate',
+          'eventWarehouseId', 'eventWarehouseName', 'status',
+          'assignedStaffUids', 'assignedStaffNames', 'notes',
+          'orgScope', 'createdByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'code', 'name', 'location', 'startDate', 'endDate',
+          'eventWarehouseId', 'eventWarehouseName', 'status',
+          'assignedStaffUids', 'assignedStaffNames', 'notes', 'closingSummary',
+          'orgScope', 'createdByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) && data.id.size() <= 64 &&
+        data.code is string && data.code.size() >= 3 && data.code.size() <= 32 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 140 &&
+        data.location is string && data.location.size() >= 1 && data.location.size() <= 200 &&
+        data.startDate is string && data.startDate.size() >= 8 && data.startDate.size() <= 32 &&
+        data.endDate is string && data.endDate.size() >= 8 && data.endDate.size() <= 32 &&
+        isValidId(data.eventWarehouseId) && data.eventWarehouseId.size() <= 64 &&
+        data.eventWarehouseName is string && data.eventWarehouseName.size() >= 1 && data.eventWarehouseName.size() <= 140 &&
+        data.status is string && data.status in ['DRAFT', 'TERJADWAL', 'AKTIF', 'SELESAI', 'DIARSIPKAN'] &&
+        isValidStringList(data.assignedStaffUids, 30, 128) &&
+        isValidStringList(data.assignedStaffNames, 30, 120) &&
+        data.notes is string && data.notes.size() <= 400 &&
+        isValidOptionalClosingSummary(data) &&
+        isValidOrgScope(data.orgScope) &&
+        isValidId(data.createdByUid) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCounter(data) {
+      return data.keys().hasAll(['id', 'prefix', 'seq', 'orgScope', 'updatedByUid', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'prefix', 'seq', 'orgScope', 'updatedByUid', 'updatedAt']) &&
+        isValidId(data.id) && data.id.size() <= 64 &&
+        data.prefix is string && data.prefix.size() >= 2 && data.prefix.size() <= 32 &&
+        data.seq is number && data.seq >= 1 && data.seq <= 10000000 &&
+        isValidOrgScope(data.orgScope) &&
+        isValidId(data.updatedByUid) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidEventClosing(data) {
+      return data.keys().hasAll([
+          'id', 'eventId', 'eventCode', 'eventName', 'status',
+          'opnameEntries', 'returnTransferIds', 'supervisorNotes',
+          'approvedByUid', 'approvedByName', 'approvedAt',
+          'orgScope', 'createdByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'eventId', 'eventCode', 'eventName', 'status',
+          'opnameEntries', 'returnTransferIds', 'supervisorNotes',
+          'approvedByUid', 'approvedByName', 'approvedAt',
+          'orgScope', 'createdByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.eventId) && data.eventId.size() <= 64 &&
+        data.eventCode is string && data.eventCode.size() >= 3 && data.eventCode.size() <= 32 &&
+        data.eventName is string && data.eventName.size() >= 1 && data.eventName.size() <= 140 &&
+        data.status is string && data.status in ['OPEN', 'OPNAME_DONE', 'RETURN_IN_PROGRESS', 'PENDING_APPROVAL', 'CLOSED'] &&
+        data.opnameEntries is list && data.opnameEntries.size() <= 200 &&
+        (data.opnameEntries.size() == 0 || (data.opnameEntries[0] is map && data.opnameEntries[0].productId is string && data.opnameEntries[0].locationId is string)) &&
+        isValidStringList(data.returnTransferIds, 50, 128) &&
+        data.supervisorNotes is string && data.supervisorNotes.size() <= 400 &&
+        data.approvedByUid is string && data.approvedByUid.size() <= 128 &&
+        data.approvedByName is string && data.approvedByName.size() <= 120 &&
+        data.approvedAt is string && data.approvedAt.size() <= 40 &&
+        isValidOrgScope(data.orgScope) &&
+        isValidId(data.createdByUid) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidLocation(data) {
+      return data.keys().hasAll([
+          'id', 'code', 'name', 'type', 'address', 'isActive', 'orgScope', 'createdByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'code', 'name', 'type', 'address', 'eventId', 'eventName', 'isActive', 'hasOwnEventStorage', 'orgScope', 'createdByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) && data.id.size() <= 64 &&
+        data.code is string && data.code.size() >= 1 && data.code.size() <= 32 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        data.type is string && data.type in ['TOKO', 'EVENT', 'BOOTH'] &&
+        data.address is string && data.address.size() <= 240 &&
+        isValidOptionalEventFields(data) &&
+        data.isActive is bool &&
+        (!('hasOwnEventStorage' in data) || data.hasOwnEventStorage == null || data.hasOwnEventStorage is bool) &&
+        isValidOrgScope(data.orgScope) &&
+        isValidId(data.createdByUid) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidProduct(data) {
+      return data.keys().hasAll([
+          'id', 'barcode', 'plu', 'namaBarang', 'unit', 'isActive', 'orgScope', 'createdByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'barcode', 'plu', 'namaBarang', 'unit', 'isActive', 'orgScope', 'createdByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.barcode is string && data.barcode.size() <= 64 &&
+        data.plu is string && data.plu.size() <= 64 &&
+        data.namaBarang is string && data.namaBarang.size() >= 1 && data.namaBarang.size() <= 200 &&
+        data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 32 &&
+        data.isActive is bool &&
+        isValidOrgScope(data.orgScope) &&
+        isValidId(data.createdByUid) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidInventoryBalance(data) {
+      return data.keys().hasAll([
+          'id', 'locationId', 'locationType', 'productId', 'plu', 'barcode', 'namaBarang',
+          'physicalQty', 'inTransitQty', 'orgScope', 'updatedByUid', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'locationId', 'locationType', 'eventId', 'eventName', 'productId', 'plu', 'barcode', 'namaBarang',
+          'physicalQty', 'inTransitQty', 'orgScope', 'updatedByUid', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.locationId) && data.locationId.size() <= 64 &&
+        data.locationType is string && data.locationType in ['TOKO', 'EVENT', 'BOOTH'] &&
+        isValidOptionalEventFields(data) &&
+        isValidId(data.productId) &&
+        data.plu is string && data.plu.size() <= 64 &&
+        data.barcode is string && data.barcode.size() <= 64 &&
+        data.namaBarang is string && data.namaBarang.size() >= 1 && data.namaBarang.size() <= 200 &&
+        data.physicalQty is number && data.physicalQty >= 0 && data.physicalQty <= 10000000 &&
+        data.inTransitQty is number && data.inTransitQty >= 0 && data.inTransitQty <= 10000000 &&
+        isValidOrgScope(data.orgScope) &&
+        isValidId(data.updatedByUid) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidTransferItems(items) {
+      return items is list &&
+        items.size() >= 1 &&
+        items.size() <= 50 &&
+        items[0] is map &&
+        items[0].productId is string &&
+        items[0].productId.size() >= 1 &&
+        items[0].productId.size() <= 128 &&
+        items[0].qtySent is number &&
+        items[0].qtySent > 0;
+    }
+
+    function isValidDispatchProof(proof) {
+      return proof is map &&
+        proof.keys().hasAll(['suratJalanNo', 'notes', 'dispatchedAt']) &&
+        proof.keys().hasOnly(['suratJalanNo', 'notes', 'dispatchedAt', 'courierName']) &&
+        proof.suratJalanNo is string && proof.suratJalanNo.size() >= 1 && proof.suratJalanNo.size() <= 64 &&
+        proof.notes is string && proof.notes.size() <= 400 &&
+        ((proof.dispatchedAt is string && proof.dispatchedAt.size() >= 1 && proof.dispatchedAt.size() <= 40) || proof.dispatchedAt is timestamp) &&
+        (!('courierName' in proof) || proof.courierName == null || (proof.courierName is string && proof.courierName.size() <= 120));
+    }
+
+    function isValidOptionalReceiptProof(data) {
+      return !('receiptProof' in data) || data.receiptProof == null || (
+        data.receiptProof is map &&
+        data.receiptProof.keys().hasAll(['bastNo', 'receivedByName', 'conditionStatus', 'notes', 'receivedAt']) &&
+        data.receiptProof.keys().hasOnly(['bastNo', 'receivedByName', 'receiverTitle', 'conditionStatus', 'notes', 'receivedAt', 'proofUrl']) &&
+        data.receiptProof.bastNo is string && data.receiptProof.bastNo.size() >= 1 && data.receiptProof.bastNo.size() <= 64 &&
+        data.receiptProof.receivedByName is string && data.receiptProof.receivedByName.size() >= 1 && data.receiptProof.receivedByName.size() <= 120 &&
+        data.receiptProof.conditionStatus is string && data.receiptProof.conditionStatus in ['BAIK', 'SEBAGIAN', 'SELISIH', 'RUSAK_SEBAGIAN'] &&
+        data.receiptProof.notes is string && data.receiptProof.notes.size() <= 400 &&
+        ((data.receiptProof.receivedAt is string && data.receiptProof.receivedAt.size() >= 1 && data.receiptProof.receivedAt.size() <= 40) || data.receiptProof.receivedAt is timestamp) &&
+        (!('receiverTitle' in data.receiptProof) || data.receiptProof.receiverTitle == null || (data.receiptProof.receiverTitle is string && data.receiptProof.receiverTitle.size() <= 80)) &&
+        (!('proofUrl' in data.receiptProof) || data.receiptProof.proofUrl == null || (data.receiptProof.proofUrl is string && data.receiptProof.proofUrl.size() <= 500))
+      );
+    }
+
+    function isValidOptionalResolution(data) {
+      return !('discrepancyResolution' in data) || data.discrepancyResolution == null || (
+        data.discrepancyResolution is map &&
+        data.discrepancyResolution.keys().hasAll(['resolvedByUid', 'resolvedByName', 'action', 'notes', 'resolvedAt']) &&
+        data.discrepancyResolution.keys().hasOnly(['resolvedByUid', 'resolvedByName', 'action', 'notes', 'resolvedAt']) &&
+        isValidId(data.discrepancyResolution.resolvedByUid) &&
+        data.discrepancyResolution.resolvedByName is string && data.discrepancyResolution.resolvedByName.size() >= 1 && data.discrepancyResolution.resolvedByName.size() <= 120 &&
+        data.discrepancyResolution.action is string && data.discrepancyResolution.action in ['ADJUST_TO_ACTUAL', 'RETURN_SHORTAGE_TO_ORIGIN'] &&
+        data.discrepancyResolution.notes is string && data.discrepancyResolution.notes.size() <= 400 &&
+        ((data.discrepancyResolution.resolvedAt is string && data.discrepancyResolution.resolvedAt.size() >= 1 && data.discrepancyResolution.resolvedAt.size() <= 40) || data.discrepancyResolution.resolvedAt is timestamp)
+      );
+    }
+
+    function isValidOptionalCancelInfo(data) {
+      return !('cancelInfo' in data) || data.cancelInfo == null || (
+        data.cancelInfo is map &&
+        data.cancelInfo.keys().hasAll(['cancelledByUid', 'cancelledByName', 'reason', 'cancelledAt']) &&
+        data.cancelInfo.keys().hasOnly(['cancelledByUid', 'cancelledByName', 'reason', 'cancelledAt']) &&
+        isValidId(data.cancelInfo.cancelledByUid) &&
+        data.cancelInfo.cancelledByName is string && data.cancelInfo.cancelledByName.size() >= 1 && data.cancelInfo.cancelledByName.size() <= 120 &&
+        data.cancelInfo.reason is string && data.cancelInfo.reason.size() <= 400 &&
+        ((data.cancelInfo.cancelledAt is string && data.cancelInfo.cancelledAt.size() >= 1 && data.cancelInfo.cancelledAt.size() <= 40) || data.cancelInfo.cancelledAt is timestamp)
+      );
+    }
+
+    function isValidTransfer(data) {
+      return data.keys().hasAll([
+          'id', 'docNumber', 'flowType', 'fromLocationId', 'fromLocationName',
+          'toLocationId', 'toLocationName', 'transferDate', 'senderUid', 'senderName',
+          'receiverUid', 'receiverName', 'status', 'items', 'totalSentQty',
+          'totalReceivedQty', 'totalInTransitQty', 'totalDiscrepancyQty',
+          'dispatchProof', 'orgScope', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'docNumber', 'qrPayload', 'eventId', 'eventCode', 'eventName',
+          'flowType', 'fromLocationId', 'fromLocationName',
+          'toLocationId', 'toLocationName', 'transferDate', 'senderUid', 'senderName',
+          'receiverUid', 'receiverName', 'status', 'items', 'totalSentQty',
+          'totalReceivedQty', 'totalInTransitQty', 'totalDiscrepancyQty',
+          'isSpecialCorrection', 'deliveryMode', 'linkedShipmentId', 'linkedShipmentResi',
+          'dispatchProof', 'receiptProof', 'discrepancyResolution', 'cancelInfo',
+          'orgScope', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.docNumber is string && data.docNumber.size() >= 4 && data.docNumber.size() <= 64 &&
+        (!('qrPayload' in data) || data.qrPayload == null || (data.qrPayload is string && data.qrPayload.size() <= 128)) &&
+        (!('deliveryMode' in data) || data.deliveryMode == null || (data.deliveryMode is string && data.deliveryMode in ['INTERNAL', 'TRANSPORTER'])) &&
+        (!('linkedShipmentId' in data) || data.linkedShipmentId == null || (data.linkedShipmentId is string && data.linkedShipmentId.size() <= 128)) &&
+        (!('linkedShipmentResi' in data) || data.linkedShipmentResi == null || (data.linkedShipmentResi is string && data.linkedShipmentResi.size() <= 64)) &&
+        isValidOptionalEventFields(data) &&
+        (!('isSpecialCorrection' in data) || data.isSpecialCorrection == null || data.isSpecialCorrection is bool) &&
+        data.flowType is string && data.flowType in ['TOKO_TO_EVENT', 'TOKO_TO_BOOTH', 'EVENT_TO_BOOTH', 'BOOTH_TO_EVENT', 'EVENT_TO_TOKO'] &&
+        isValidId(data.fromLocationId) && data.fromLocationId.size() <= 64 &&
+        data.fromLocationName is string && data.fromLocationName.size() >= 1 && data.fromLocationName.size() <= 120 &&
+        isValidId(data.toLocationId) && data.toLocationId.size() <= 64 &&
+        data.toLocationName is string && data.toLocationName.size() >= 1 && data.toLocationName.size() <= 120 &&
+        data.fromLocationId != data.toLocationId &&
+        data.transferDate is string && data.transferDate.size() >= 1 && data.transferDate.size() <= 40 &&
+        isValidId(data.senderUid) &&
+        data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 120 &&
+        data.receiverUid is string && data.receiverUid.size() <= 128 &&
+        data.receiverName is string && data.receiverName.size() <= 120 &&
+        data.status is string && data.status in [
+          'DRAFT', 'PENDING_DISPATCH', 'IN_TRANSIT', 'PARTIAL_RECEIVED',
+          'NEEDS_INSPECTION', 'RECEIVED_WITH_DISCREPANCY', 'COMPLETED', 'CANCELLED'
+        ] &&
+        isValidTransferItems(data.items) &&
+        data.totalSentQty is number && data.totalSentQty > 0 &&
+        data.totalReceivedQty is number && data.totalReceivedQty >= 0 &&
+        data.totalInTransitQty is number && data.totalInTransitQty >= 0 &&
+        data.totalDiscrepancyQty is number &&
+        isValidDispatchProof(data.dispatchProof) &&
+        isValidOptionalReceiptProof(data) &&
+        isValidOptionalResolution(data) &&
+        isValidOptionalCancelInfo(data) &&
+        isValidOrgScope(data.orgScope) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll([
+          'id', 'actionType', 'locationId', 'locationName', 'productId', 'productName',
+          'referenceDocNumber', 'deltaPhysical', 'deltaInTransit', 'afterPhysical',
+          'afterInTransit', 'actorUid', 'actorName', 'actorRole', 'reason', 'orgScope', 'timestamp'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'actionType', 'eventId', 'eventName', 'locationId', 'locationName', 'productId', 'productName',
+          'referenceDocNumber', 'deltaPhysical', 'deltaInTransit', 'afterPhysical',
+          'afterInTransit', 'actorUid', 'actorName', 'actorRole', 'reason', 'orgScope', 'timestamp'
+        ]) &&
+        isValidId(data.id) &&
+        data.actionType is string && data.actionType in [
+          'STOCK_IN', 'STOCK_OUT', 'STOCK_ADJUSTMENT', 'TRANSFER_DISPATCH',
+          'TRANSFER_RECEIVE', 'DISCREPANCY_RESOLVE', 'TRANSFER_CANCEL', 'BOOTH_CHANGE', 'ROLE_CHANGE',
+          'EVENT_CHANGE', 'EVENT_CLOSING', 'RESI_DRAFT', 'RETURN_DISPATCH', 'RETURN_RECEIVE', 'POST_CLOSE_CORRECTION'
+        ] &&
+        isValidOptionalEventFields(data) &&
+        isValidId(data.locationId) && data.locationId.size() <= 64 &&
+        data.locationName is string && data.locationName.size() >= 1 && data.locationName.size() <= 120 &&
+        data.productId is string && data.productId.size() <= 128 &&
+        data.productName is string && data.productName.size() <= 200 &&
+        data.referenceDocNumber is string && data.referenceDocNumber.size() <= 64 &&
+        data.deltaPhysical is number &&
+        data.deltaInTransit is number &&
+        data.afterPhysical is number &&
+        data.afterInTransit is number &&
+        isValidId(data.actorUid) &&
+        data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 120 &&
+        data.actorRole is string && data.actorRole.size() >= 1 && data.actorRole.size() <= 40 &&
+        data.reason is string && data.reason.size() >= 1 && data.reason.size() <= 400 &&
+        isValidOrgScope(data.orgScope) &&
+        data.timestamp is timestamp;
+    }
+
+    function isValidPlacePoint(pt) {
+      return pt is map &&
+        pt.keys().hasAll(['name', 'address', 'lat', 'lng']) &&
+        pt.keys().hasOnly(['placeId', 'name', 'address', 'lat', 'lng']) &&
+        (!('placeId' in pt) || pt.placeId == null || (pt.placeId is string && pt.placeId.size() <= 160)) &&
+        pt.name is string && pt.name.size() >= 1 && pt.name.size() <= 160 &&
+        pt.address is string && pt.address.size() <= 300 &&
+        pt.lat is number &&
+        pt.lng is number;
+    }
+
+    function isValidOptionalGpsPosition(data) {
+      return !('currentPosition' in data) || data.currentPosition == null || (
+        data.currentPosition is map &&
+        data.currentPosition.keys().hasAll(['lat', 'lng']) &&
+        data.currentPosition.keys().hasOnly(['lat', 'lng']) &&
+        data.currentPosition.lat is number &&
+        data.currentPosition.lng is number
+      );
+    }
+
+    function isValidOptionalEventReceipt(data) {
+      return !('eventReceipt' in data) || data.eventReceipt == null || (
+        data.eventReceipt is map &&
+        data.eventReceipt.keys().hasAll([
+          'receivedByUid', 'receivedByName', 'receivedByRole', 'receivedAt', 'items', 'totalReceivedQty'
+        ]) &&
+        data.eventReceipt.keys().hasOnly([
+          'receivedByUid', 'receivedByName', 'receivedByRole', 'receivedAt', 'notes', 'hasDiscrepancy', 'items', 'totalReceivedQty'
+        ]) &&
+        isValidId(data.eventReceipt.receivedByUid) &&
+        data.eventReceipt.receivedByName is string && data.eventReceipt.receivedByName.size() >= 1 && data.eventReceipt.receivedByName.size() <= 120 &&
+        data.eventReceipt.receivedByRole is string && data.eventReceipt.receivedByRole.size() >= 1 && data.eventReceipt.receivedByRole.size() <= 40 &&
+        data.eventReceipt.receivedAt is string && data.eventReceipt.receivedAt.size() >= 8 && data.eventReceipt.receivedAt.size() <= 40 &&
+        (!('notes' in data.eventReceipt) || data.eventReceipt.notes == null || (data.eventReceipt.notes is string && data.eventReceipt.notes.size() <= 400)) &&
+        (!('hasDiscrepancy' in data.eventReceipt) || data.eventReceipt.hasDiscrepancy == null || data.eventReceipt.hasDiscrepancy is bool) &&
+        data.eventReceipt.items is list && data.eventReceipt.items.size() <= 50 &&
+        (data.eventReceipt.items.size() == 0 || (
+          data.eventReceipt.items[0] is map &&
+          data.eventReceipt.items[0].itemId is string && data.eventReceipt.items[0].itemId.size() <= 128 &&
+          data.eventReceipt.items[0].qtyReceived is number && data.eventReceipt.items[0].qtyReceived >= 0
+        )) &&
+        data.eventReceipt.totalReceivedQty is number && data.eventReceipt.totalReceivedQty >= 0
+      );
+    }
+
+    function isValidCourierShipment(data) {
+      return data.keys().hasAll([
+          'id', 'resi', 'courierName', 'courierPhone', 'vehicleLabel', 'status',
+          'destinationStorage', 'outboundIds', 'itemsSummary', 'origin', 'destination',
+          'progressPercent', 'trackingMode', 'logs', 'eventStockCredited',
+          'createdByUid', 'orgScope', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'resi', 'courierName', 'courierPhone', 'vehicleLabel', 'status',
+          'taskType', 'taskNote',
+          'destinationStorage', 'targetBoothId', 'targetBoothName', 'sourceStorage', 'linkedEventTransferId',
+          'outboundIds', 'itemsSummary', 'origin', 'destination',
+          'kmStart', 'kmEnd', 'distanceKm', 'distanceMeters', 'durationMillis',
+          'currentPosition', 'progressPercent', 'trackingMode', 'logs',
+          'eventReceipt', 'eventStockCredited', 'createdByUid', 'orgScope', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.resi is string && data.resi.size() >= 3 && data.resi.size() <= 64 &&
+        data.courierName is string && data.courierName.size() >= 1 && data.courierName.size() <= 120 &&
+        data.courierPhone is string && data.courierPhone.size() <= 40 &&
+        data.vehicleLabel is string && data.vehicleLabel.size() <= 120 &&
+        data.status is string && data.status in ['DISIAPKAN', 'DALAM_PERJALANAN', 'TIBA_TUJUAN', 'SELESAI'] &&
+        (!('taskType' in data) || data.taskType == null || (data.taskType is string && data.taskType in ['KIRIM_BARANG', 'AMBIL_BARANG', 'ANTAR_ORANG'])) &&
+        (!('taskNote' in data) || data.taskNote == null || (data.taskNote is string && data.taskNote.size() <= 240)) &&
+        data.destinationStorage is string && data.destinationStorage in ['STORAGE_EVENT', 'STORAGE_BOOTH', 'LAINNYA'] &&
+        (!('targetBoothId' in data) || data.targetBoothId == null || (data.targetBoothId is string && data.targetBoothId.size() <= 64)) &&
+        (!('targetBoothName' in data) || data.targetBoothName == null || (data.targetBoothName is string && data.targetBoothName.size() <= 120)) &&
+        (!('sourceStorage' in data) || data.sourceStorage == null || (data.sourceStorage is string && data.sourceStorage in ['STORAGE_TOKO', 'STORAGE_EVENT'])) &&
+        (!('linkedEventTransferId' in data) || data.linkedEventTransferId == null || (data.linkedEventTransferId is string && data.linkedEventTransferId.size() <= 128)) &&
+        data.outboundIds is list && data.outboundIds.size() <= 50 &&
+        (data.outboundIds.size() == 0 || (data.outboundIds[0] is string && data.outboundIds[0].size() <= 128)) &&
+        data.itemsSummary is list && data.itemsSummary.size() <= 50 &&
+        (data.itemsSummary.size() == 0 || (
+          data.itemsSummary[0] is map &&
+          data.itemsSummary[0].itemId is string && data.itemsSummary[0].itemId.size() <= 128 &&
+          data.itemsSummary[0].qty is number && data.itemsSummary[0].qty >= 0
+        )) &&
+        isValidPlacePoint(data.origin) &&
+        isValidPlacePoint(data.destination) &&
+        (!('kmStart' in data) || data.kmStart == null || (data.kmStart is number && data.kmStart >= 0)) &&
+        (!('kmEnd' in data) || data.kmEnd == null || (data.kmEnd is number && data.kmEnd >= 0)) &&
+        (!('distanceKm' in data) || data.distanceKm == null || (data.distanceKm is number && data.distanceKm >= 0)) &&
+        (!('distanceMeters' in data) || data.distanceMeters == null || (data.distanceMeters is number && data.distanceMeters >= 0)) &&
+        (!('durationMillis' in data) || data.durationMillis == null || (data.durationMillis is number && data.durationMillis >= 0)) &&
+        isValidOptionalGpsPosition(data) &&
+        data.progressPercent is number && data.progressPercent >= 0 && data.progressPercent <= 100 &&
+        data.trackingMode is string && data.trackingMode in ['IDLE', 'SIMULATION', 'LIVE_GPS'] &&
+        data.logs is list && data.logs.size() <= 50 &&
+        (data.logs.size() == 0 || (data.logs[0] is map && data.logs[0].message is string && data.logs[0].message.size() <= 400)) &&
+        isValidOptionalEventReceipt(data) &&
+        data.eventStockCredited is bool &&
+        isValidId(data.createdByUid) &&
+        isValidOrgScope(data.orgScope) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidOptionalWhitewashMeta(data) {
+      return !('whitewashMeta' in data) || data.whitewashMeta == null || (
+        data.whitewashMeta is map &&
+        data.whitewashMeta.keys().hasAll([
+          'version', 'executedAt', 'executedByUid', 'executedByName',
+          'deleteAllSkus', 'resetItemMovements', 'zeroDcAwal',
+          'clearSales', 'clearOutbounds', 'clearShipments',
+          'clearDailyAndFinalOpnames', 'clearEventAndBoothTransfers',
+          'clearBoothsAndSkuMap', 'applyNewEventSchedule'
+        ]) &&
+        data.whitewashMeta.keys().hasOnly([
+          'version', 'executedAt', 'executedByUid', 'executedByName',
+          'deleteAllSkus', 'resetItemMovements', 'zeroDcAwal',
+          'clearSales', 'clearOutbounds', 'clearShipments',
+          'clearDailyAndFinalOpnames', 'clearEventAndBoothTransfers',
+          'clearBoothsAndSkuMap', 'applyNewEventSchedule',
+          'newEventName', 'newStartIso', 'newEndIso'
+        ]) &&
+        data.whitewashMeta.version is number && data.whitewashMeta.version >= 1 &&
+        data.whitewashMeta.executedAt is string && data.whitewashMeta.executedAt.size() >= 8 && data.whitewashMeta.executedAt.size() <= 40 &&
+        isValidId(data.whitewashMeta.executedByUid) &&
+        data.whitewashMeta.executedByName is string && data.whitewashMeta.executedByName.size() >= 1 && data.whitewashMeta.executedByName.size() <= 120 &&
+        data.whitewashMeta.deleteAllSkus is bool &&
+        data.whitewashMeta.resetItemMovements is bool &&
+        data.whitewashMeta.zeroDcAwal is bool &&
+        data.whitewashMeta.clearSales is bool &&
+        data.whitewashMeta.clearOutbounds is bool &&
+        data.whitewashMeta.clearShipments is bool &&
+        data.whitewashMeta.clearDailyAndFinalOpnames is bool &&
+        data.whitewashMeta.clearEventAndBoothTransfers is bool &&
+        data.whitewashMeta.clearBoothsAndSkuMap is bool &&
+        data.whitewashMeta.applyNewEventSchedule is bool &&
+        (!('newEventName' in data.whitewashMeta) || data.whitewashMeta.newEventName == null || (data.whitewashMeta.newEventName is string && data.whitewashMeta.newEventName.size() <= 140)) &&
+        (!('newStartIso' in data.whitewashMeta) || data.whitewashMeta.newStartIso == null || (data.whitewashMeta.newStartIso is string && data.whitewashMeta.newStartIso.size() <= 32)) &&
+        (!('newEndIso' in data.whitewashMeta) || data.whitewashMeta.newEndIso == null || (data.whitewashMeta.newEndIso is string && data.whitewashMeta.newEndIso.size() <= 32))
+      );
+    }
+
+    function isValidRoleSettings(data) {
+      return data.keys().hasAll(['id', 'roles', 'orgScope', 'updatedByUid', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'roles', 'whitewashMeta', 'boothSkuConfig', 'orgScope', 'updatedByUid', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) && data.id.size() <= 64 &&
+        data.roles is map &&
+        data.roles.keys().hasOnly([
+          'SUPER_ADMIN',
+          'ADMIN_GUDANG_TOKO',
+          'STAFF_GUDANG_EVENT',
+          'SUPERVISOR_EVENT',
+          'STAFF_BOOTH',
+          'TRANSPORTER',
+          'PENDING'
+        ]) &&
+        isValidOptionalWhitewashMeta(data) &&
+        (!('boothSkuConfig' in data) || data.boothSkuConfig == null || (
+          data.boothSkuConfig is map &&
+          data.boothSkuConfig.size() <= 100
+        )) &&
+        isValidOrgScope(data.orgScope) &&
+        isValidId(data.updatedByUid) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidWorkspaceSettings(data) {
+      return data.keys().hasAll(['id', 'dateConfig', 'featureSettings', 'orgScope', 'updatedByUid', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'dateConfig', 'featureSettings', 'navOrder', 'orgScope', 'updatedByUid', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) && data.id.size() <= 64 &&
+        data.dateConfig is map && data.dateConfig.size() <= 20 &&
+        data.featureSettings is map && data.featureSettings.size() <= 20 &&
+        (!('navOrder' in data) || data.navOrder == null || isValidStringList(data.navOrder, 20, 48)) &&
+        isValidOrgScope(data.orgScope) &&
+        isValidId(data.updatedByUid) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidStockRecord(data) {
+      return data.keys().hasAll([
+          'id', 'no', 'barcode', 'plu', 'namaBarang',
+          'alokasiDcAwal', 'alokasiDcTambahan', 'alokasiIbt', 'out',
+          'itemUpdatedAt', 'orgScope', 'updatedByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'no', 'barcode', 'plu', 'namaBarang',
+          'alokasiDcAwal', 'alokasiDcTambahan', 'alokasiIbt', 'out',
+          'sales', 'fisik', 'fisikByDate', 'fisikAkhir', 'soh',
+          'itemUpdatedAt', 'version', 'updatedByName', 'orgScope', 'updatedByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.no is number && data.no >= 0 &&
+        data.barcode is string && data.barcode.size() <= 80 &&
+        data.plu is string && data.plu.size() <= 80 &&
+        data.namaBarang is string && data.namaBarang.size() <= 240 &&
+        data.alokasiDcAwal is number &&
+        data.alokasiDcTambahan is map && data.alokasiDcTambahan.size() <= 120 &&
+        data.alokasiIbt is map && data.alokasiIbt.size() <= 120 &&
+        data.out is map && data.out.size() <= 120 &&
+        (!('sales' in data) || data.sales == null || data.sales is number) &&
+        (!('fisik' in data) || data.fisik == null || data.fisik is number) &&
+        (!('fisikByDate' in data) || data.fisikByDate == null || (data.fisikByDate is map && data.fisikByDate.size() <= 120)) &&
+        (!('fisikAkhir' in data) || data.fisikAkhir == null || data.fisikAkhir is number) &&
+        (!('soh' in data) || data.soh == null || data.soh is number) &&
+        (!('version' in data) || data.version == null || (data.version is number && data.version >= 1)) &&
+        (!('updatedByName' in data) || data.updatedByName == null || (data.updatedByName is string && data.updatedByName.size() <= 120)) &&
+        data.itemUpdatedAt is string && data.itemUpdatedAt.size() <= 40 &&
+        isValidOrgScope(data.orgScope) &&
+        isValidId(data.updatedByUid) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidOpsRecord(data) {
+      return data.keys().hasAll([
+          'id', 'recordType', 'payload', 'clientCreatedAt',
+          'orgScope', 'createdByUid', 'updatedByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'recordType', 'boothId', 'recordDate', 'payload', 'clientCreatedAt',
+          'orgScope', 'createdByUid', 'updatedByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.recordType is string && data.recordType in [
+          'OUTBOUND', 'SALE', 'JASTIPER_KEEP',
+          'DAILY_OPNAME', 'FINAL_OPNAME', 'EVENT_OPNAME',
+          'BOOTH_OPNAME', 'BOOTH_RECEIPT'
+        ] &&
+        (!('boothId' in data) || data.boothId == null || (data.boothId is string && data.boothId.size() <= 64)) &&
+        (!('recordDate' in data) || data.recordDate == null || (data.recordDate is string && data.recordDate.size() <= 40)) &&
+        data.payload is map && data.payload.size() <= 60 &&
+        data.clientCreatedAt is string && data.clientCreatedAt.size() <= 40 &&
+        isValidOrgScope(data.orgScope) &&
+        isValidId(data.createdByUid) &&
+        isValidId(data.updatedByUid) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // =========================================================================
+    // 1. Users Collection (PII Isolated, Zero Self-Privilege Escalation)
+    // =========================================================================
+    match /users/{uid} {
+      allow get: if isVerified() && isValidId(uid) && (isOwner(uid) || isSuperAdmin());
+      allow list: if isVerified() && isSuperAdmin() && existing().orgScope == 'kartustok-internal';
+
+      allow create: if isVerified() &&
+        isValidId(uid) &&
+        isValidUserProfile(incoming()) &&
+        incoming().uid == uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          (isOwner(uid) && incoming().email == request.auth.token.email && (
+            (isBootstrappedSuperAdmin() && incoming().role == 'SUPER_ADMIN' && incoming().isActive == true) ||
+            (incoming().role == 'PENDING' && incoming().assignedBoothIds.size() == 0 && incoming().isActive == true)
+          )) ||
+          isSuperAdmin()
+        );
+
+      allow update: if isVerified() &&
+        isValidId(uid) &&
+        isValidUserProfile(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (isSuperAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['role', 'assignedBoothIds', 'isActive', 'displayName', 'updatedAt'])) ||
+          (isOwner(uid) &&
+            incoming().role == existing().role &&
+            incoming().assignedBoothIds == existing().assignedBoothIds &&
+            incoming().isActive == existing().isActive &&
+            incoming().email == existing().email &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt']))
+        );
+
+      allow delete: if false;
+    }
+
+    // =========================================================================
+    // 2. Events Collection (Multi-Event Management, Zero PII)
+    // =========================================================================
+    match /events/{eventId} {
+      allow get: if isVerified() && isValidId(eventId) && isActiveStaff() && (
+        resource == null || existing().orgScope == 'kartustok-internal'
+      );
+      allow list: if isVerified() && isActiveStaff() && existing().orgScope == 'kartustok-internal';
+
+      allow create: if isVerified() &&
+        isValidId(eventId) &&
+        isValidEvent(incoming()) &&
+        incoming().id == eventId &&
+        incoming().createdByUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        existsAfter(/databases/$(database)/documents/locations/$(incoming().eventWarehouseId)) &&
+        (isSuperAdmin() || isSupervisorEvent());
+
+      allow update: if isVerified() &&
+        isValidId(eventId) &&
+        isValidEvent(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().code == existing().code &&
+        incoming().eventWarehouseId == existing().eventWarehouseId &&
+        incoming().createdByUid == existing().createdByUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (isSuperAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'location', 'startDate', 'endDate', 'eventWarehouseName',
+              'status', 'assignedStaffUids', 'assignedStaffNames', 'notes', 'closingSummary', 'updatedAt'
+            ])) ||
+          (isSupervisorEvent() &&
+            !(existing().status == 'DIARSIPKAN') &&
+            (!('closingSummary' in incoming()) || incoming().closingSummary == null || incoming().status in ['SELESAI', 'DIARSIPKAN']) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'location', 'startDate', 'endDate', 'eventWarehouseName',
+              'status', 'assignedStaffUids', 'assignedStaffNames', 'notes', 'closingSummary', 'updatedAt'
+            ]))
+        );
+
+      allow delete: if false;
+    }
+
+    // =========================================================================
+    // 3. Monotonic Sequence Counters (Unique Receipt & Event Codes)
+    // =========================================================================
+    match /counters/{counterId} {
+      allow get: if isVerified() && isValidId(counterId) && isActiveStaff();
+      allow list: if false;
+
+      allow create: if isVerified() &&
+        isValidId(counterId) &&
+        isValidCounter(incoming()) &&
+        incoming().id == counterId &&
+        incoming().seq == 1 &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().updatedAt == request.time &&
+        isActiveStaff();
+
+      allow update: if isVerified() &&
+        isValidId(counterId) &&
+        isValidCounter(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().prefix == existing().prefix &&
+        incoming().seq == existing().seq + 1 &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['seq', 'updatedByUid', 'updatedAt']) &&
+        isActiveStaff();
+
+      allow delete: if false;
+    }
+
+    // =========================================================================
+    // 4. Event Closings Collection (Opname, Returns, Supervisor Sign-off)
+    // =========================================================================
+    match /eventClosings/{closingId} {
+      allow get: if isVerified() && isValidId(closingId) && isActiveStaff() && (
+        resource == null || existing().orgScope == 'kartustok-internal'
+      );
+      allow list: if isVerified() && isActiveStaff() && existing().orgScope == 'kartustok-internal';
+
+      allow create: if isVerified() &&
+        isValidId(closingId) &&
+        isValidEventClosing(incoming()) &&
+        incoming().id == closingId &&
+        incoming().createdByUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/events/$(incoming().eventId)) &&
+        (isSuperAdmin() || isSupervisorEvent() || isStaffEvent());
+
+      allow update: if isVerified() &&
+        isValidId(closingId) &&
+        isValidEventClosing(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().eventId == existing().eventId &&
+        incoming().eventCode == existing().eventCode &&
+        incoming().createdByUid == existing().createdByUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          // Super Admin override / correction
+          (isSuperAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'opnameEntries', 'returnTransferIds', 'supervisorNotes',
+              'approvedByUid', 'approvedByName', 'approvedAt', 'updatedAt'
+            ])) ||
+          // Opname & Return progress before CLOSED
+          (existing().status != 'CLOSED' &&
+            incoming().status in ['OPEN', 'OPNAME_DONE', 'RETURN_IN_PROGRESS', 'PENDING_APPROVAL'] &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'opnameEntries', 'returnTransferIds', 'supervisorNotes', 'updatedAt'
+            ]) &&
+            (isSupervisorEvent() || isStaffEvent())) ||
+          // Supervisor Final Closing Approval
+          (existing().status != 'CLOSED' &&
+            incoming().status == 'CLOSED' &&
+            incoming().approvedByUid == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'opnameEntries', 'returnTransferIds', 'supervisorNotes',
+              'approvedByUid', 'approvedByName', 'approvedAt', 'updatedAt'
+            ]) &&
+            isSupervisorEvent())
+        );
+
+      allow delete: if false;
+    }
+
+    // =========================================================================
+    // 5. Locations Collection (Gudang Toko, Per-Event Gudang Event, Event Booths)
+    // =========================================================================
+    match /locations/{locationId} {
+      allow get: if isVerified() && isValidId(locationId) && (
+        (resource == null && isActiveStaff()) ||
+        (resource != null && existing().orgScope == 'kartustok-internal' && (
+          isSuperAdmin() || isAdminToko() || isSupervisorEvent() || isUnscopedEventStaff() ||
+          isTransporter() ||
+          (isScopedEventStaff() && (existing().type in ['TOKO', 'EVENT'] || existing().id in userDoc().assignedBoothIds)) ||
+          (isStaffBooth() && (existing().type in ['TOKO', 'EVENT'] || existing().id in userDoc().assignedBoothIds))
+        ))
+      );
+
+      allow list: if isVerified() && existing().orgScope == 'kartustok-internal' && (
+        isSuperAdmin() || isAdminToko() || isSupervisorEvent() || isUnscopedEventStaff() ||
+        isTransporter() ||
+        (isScopedEventStaff() && (existing().type in ['TOKO', 'EVENT'] || existing().id in userDoc().assignedBoothIds)) ||
+        (isStaffBooth() && (existing().type == 'EVENT' || existing().id in userDoc().assignedBoothIds))
+      );
+
+      allow create: if isVerified() &&
+        isValidId(locationId) &&
+        isValidLocation(incoming()) &&
+        incoming().id == locationId &&
+        incoming().createdByUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (isSuperAdmin() || (isSupervisorEvent() && incoming().type in ['EVENT', 'BOOTH']) || (isStaffEvent() && incoming().type == 'EVENT'));
+
+      allow update: if isVerified() &&
+        isValidId(locationId) &&
+        isValidLocation(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().type == existing().type &&
+        incoming().createdByUid == existing().createdByUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['code', 'name', 'address', 'eventId', 'eventName', 'isActive', 'hasOwnEventStorage', 'updatedAt']) &&
+        (isSuperAdmin() || (isSupervisorEvent() && existing().type in ['EVENT', 'BOOTH']));
+
+      allow delete: if isVerified() &&
+        isValidId(locationId) &&
+        existing().orgScope == 'kartustok-internal' &&
+        existing().type == 'BOOTH' &&
+        (isSuperAdmin() || isSupervisorEvent());
+    }
+
+    // =========================================================================
+    // 6. Master Products Collection (Single Master Catalog for All Warehouses)
+    // =========================================================================
+    match /products/{productId} {
+      allow get: if isVerified() && isValidId(productId) && isActiveStaff() && (
+        resource == null || existing().orgScope == 'kartustok-internal'
+      );
+      allow list: if isVerified() && isActiveStaff() && existing().orgScope == 'kartustok-internal';
+
+      allow create: if isVerified() &&
+        isValidId(productId) &&
+        isValidProduct(incoming()) &&
+        incoming().id == productId &&
+        incoming().createdByUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (isSuperAdmin() || isAdminToko() || isSupervisorEvent() || isStaffEvent());
+
+      allow update: if isVerified() &&
+        isValidId(productId) &&
+        isValidProduct(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().createdByUid == existing().createdByUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['barcode', 'plu', 'namaBarang', 'unit', 'isActive', 'updatedAt']) &&
+        (isSuperAdmin() || isAdminToko());
+
+      allow delete: if false;
+    }
+
+    // =========================================================================
+    // 7. Inventory Balances Collection (Physical vs In-Transit Separation)
+    // =========================================================================
+    match /inventoryBalances/{balanceId} {
+      allow get: if isVerified() && isValidId(balanceId) && (
+        (resource == null && isActiveStaff()) ||
+        (resource != null && existing().orgScope == 'kartustok-internal' && (
+          isCentralWarehouseOrSupervisor() ||
+          isAssignedBooth(existing().locationId) ||
+          (isStaffBooth() && existing().locationType == 'EVENT')
+        ))
+      );
+
+      allow list: if isVerified() && existing().orgScope == 'kartustok-internal' && (
+        isCentralWarehouseOrSupervisor() ||
+        isAssignedBooth(existing().locationId)
+      );
+
+      allow create: if isVerified() &&
+        isValidId(balanceId) &&
+        isValidInventoryBalance(incoming()) &&
+        incoming().id == balanceId &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/locations/$(incoming().locationId)) &&
+        (
+          isSuperAdmin() ||
+          isSupervisorEvent() ||
+          (isAdminToko() && (incoming().locationId == 'gudang-toko' || (incoming().locationType in ['EVENT', 'BOOTH'] && incoming().physicalQty == 0))) ||
+          (isStaffEvent() && (incoming().locationType == 'EVENT' || (incoming().locationType == 'BOOTH' && incoming().physicalQty == 0) || (incoming().locationId == 'gudang-toko' && incoming().physicalQty == 0))) ||
+          (isStaffBooth() && (isAssignedBooth(incoming().locationId) || (incoming().locationType == 'EVENT' && incoming().physicalQty == 0)))
+        );
+
+      allow update: if isVerified() &&
+        isValidId(balanceId) &&
+        isValidInventoryBalance(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().locationId == existing().locationId &&
+        incoming().locationType == existing().locationType &&
+        incoming().productId == existing().productId &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'eventId', 'eventName', 'plu', 'barcode', 'namaBarang', 'physicalQty', 'inTransitQty', 'updatedByUid', 'updatedAt'
+        ]) &&
+        (
+          isSuperAdmin() ||
+          isSupervisorEvent() ||
+          (isAdminToko() && (
+            existing().locationId == 'gudang-toko' ||
+            (existing().locationType in ['EVENT', 'BOOTH'] && incoming().physicalQty == existing().physicalQty && incoming().inTransitQty >= existing().inTransitQty)
+          )) ||
+          (isStaffEvent() && (
+            existing().locationType == 'EVENT' ||
+            (existing().locationType == 'BOOTH' && incoming().physicalQty == existing().physicalQty) ||
+            (existing().locationId == 'gudang-toko' && incoming().physicalQty == existing().physicalQty && incoming().inTransitQty >= existing().inTransitQty)
+          )) ||
+          (isStaffBooth() && (
+            isAssignedBooth(existing().locationId) ||
+            (existing().locationType == 'EVENT' && incoming().physicalQty == existing().physicalQty && incoming().inTransitQty >= existing().inTransitQty)
+          ))
+        );
+
+      allow delete: if false;
+    }
+
+    // =========================================================================
+    // 8. Transfers & QR Receipts Collection (Forward & Return Flows)
+    // =========================================================================
+    match /transfers/{transferId} {
+      allow get: if isVerified() && isValidId(transferId) && (
+        (resource == null && isActiveStaff()) ||
+        (resource != null && existing().orgScope == 'kartustok-internal' && (
+          isSuperAdmin() || isAdminToko() || isSupervisorEvent() || isUnscopedEventStaff() ||
+          (isScopedEventStaff() && (existing().flowType in ['TOKO_TO_EVENT', 'EVENT_TO_TOKO'] || existing().toLocationId in userDoc().assignedBoothIds || existing().fromLocationId in userDoc().assignedBoothIds)) ||
+          isAssignedBooth(existing().toLocationId) ||
+          isAssignedBooth(existing().fromLocationId)
+        ))
+      );
+
+      allow list: if isVerified() && existing().orgScope == 'kartustok-internal' && (
+        isSuperAdmin() || isAdminToko() || isSupervisorEvent() || isUnscopedEventStaff() ||
+        (isScopedEventStaff() && (existing().flowType in ['TOKO_TO_EVENT', 'EVENT_TO_TOKO'] || existing().toLocationId in userDoc().assignedBoothIds || existing().fromLocationId in userDoc().assignedBoothIds)) ||
+        isAssignedBooth(existing().toLocationId) ||
+        isAssignedBooth(existing().fromLocationId)
+      );
+
+      allow create: if isVerified() &&
+        isValidId(transferId) &&
+        isValidTransfer(incoming()) &&
+        incoming().id == transferId &&
+        incoming().senderUid == request.auth.uid &&
+        incoming().totalReceivedQty == 0 &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          (incoming().status in ['DRAFT', 'PENDING_DISPATCH'] && incoming().totalInTransitQty == 0) ||
+          (incoming().status == 'IN_TRANSIT' && incoming().totalInTransitQty == incoming().totalSentQty)
+        ) &&
+        exists(/databases/$(database)/documents/locations/$(incoming().fromLocationId)) &&
+        exists(/databases/$(database)/documents/locations/$(incoming().toLocationId)) &&
+        (
+          (incoming().flowType == 'TOKO_TO_EVENT' &&
+            incoming().fromLocationId == 'gudang-toko' &&
+            get(/databases/$(database)/documents/locations/$(incoming().toLocationId)).data.type == 'EVENT' &&
+            (isSuperAdmin() || isAdminToko())) ||
+          (incoming().flowType == 'TOKO_TO_BOOTH' &&
+            incoming().fromLocationId == 'gudang-toko' &&
+            get(/databases/$(database)/documents/locations/$(incoming().toLocationId)).data.type == 'BOOTH' &&
+            get(/databases/$(database)/documents/locations/$(incoming().toLocationId)).data.isActive == true &&
+            (isSuperAdmin() || isAdminToko() || isSupervisorEvent())) ||
+          (incoming().flowType == 'EVENT_TO_BOOTH' &&
+            get(/databases/$(database)/documents/locations/$(incoming().fromLocationId)).data.type == 'EVENT' &&
+            get(/databases/$(database)/documents/locations/$(incoming().toLocationId)).data.type == 'BOOTH' &&
+            get(/databases/$(database)/documents/locations/$(incoming().toLocationId)).data.isActive == true &&
+            (isSuperAdmin() || isSupervisorEvent() || canEventStaffAccessBooth(incoming().toLocationId))) ||
+          (incoming().flowType == 'BOOTH_TO_EVENT' &&
+            get(/databases/$(database)/documents/locations/$(incoming().fromLocationId)).data.type == 'BOOTH' &&
+            get(/databases/$(database)/documents/locations/$(incoming().toLocationId)).data.type == 'EVENT' &&
+            (isSuperAdmin() || isSupervisorEvent() || canEventStaffAccessBooth(incoming().fromLocationId) || isAssignedBooth(incoming().fromLocationId))) ||
+          (incoming().flowType == 'EVENT_TO_TOKO' &&
+            get(/databases/$(database)/documents/locations/$(incoming().fromLocationId)).data.type == 'EVENT' &&
+            incoming().toLocationId == 'gudang-toko' &&
+            (isSuperAdmin() || isSupervisorEvent() || isStaffEvent()))
+        );
+
+      allow update: if isVerified() &&
+        isValidId(transferId) &&
+        incoming().id == existing().id &&
+        incoming().docNumber == existing().docNumber &&
+        incoming().flowType == existing().flowType &&
+        incoming().fromLocationId == existing().fromLocationId &&
+        incoming().toLocationId == existing().toLocationId &&
+        incoming().senderUid == existing().senderUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().orgScope == existing().orgScope &&
+        isValidOrgScope(incoming().orgScope) &&
+        incoming().updatedAt == request.time &&
+        // Terminal state locking: COMPLETED and CANCELLED cannot be mutated
+        !(existing().status in ['COMPLETED', 'CANCELLED']) &&
+        (
+          // Action 0: Draft / Pending Dispatch transition -> Pending Dispatch or Official IN_TRANSIT Dispatch
+          (existing().status in ['DRAFT', 'PENDING_DISPATCH'] &&
+            incoming().status in ['DRAFT', 'PENDING_DISPATCH', 'IN_TRANSIT'] &&
+            isValidTransferItems(incoming().items) &&
+            isValidDispatchProof(incoming().dispatchProof) &&
+            incoming().totalSentQty is number && incoming().totalSentQty > 0 &&
+            (
+              (incoming().status in ['DRAFT', 'PENDING_DISPATCH'] && incoming().totalInTransitQty == 0) ||
+              (incoming().status == 'IN_TRANSIT' && incoming().totalInTransitQty == incoming().totalSentQty)
+            ) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'items', 'totalSentQty', 'totalInTransitQty', 'dispatchProof', 'transferDate', 'updatedAt'
+            ]) &&
+            (
+              isSuperAdmin() ||
+              (existing().flowType == 'TOKO_TO_EVENT' && isAdminToko()) ||
+              (existing().flowType == 'TOKO_TO_BOOTH' && (isAdminToko() || isSupervisorEvent())) ||
+              (existing().flowType == 'EVENT_TO_BOOTH' && (canEventStaffAccessBooth(existing().toLocationId) || isSupervisorEvent())) ||
+              (existing().flowType == 'EVENT_TO_TOKO' && (isStaffEvent() || isSupervisorEvent())) ||
+              (existing().flowType == 'BOOTH_TO_EVENT' && (isSupervisorEvent() || canEventStaffAccessBooth(existing().fromLocationId) || isAssignedBooth(existing().fromLocationId)))
+            )) ||
+          // Action 1: Receiving goods (partial, complete, or flagging discrepancy/damage)
+          (existing().status in ['IN_TRANSIT', 'PARTIAL_RECEIVED'] &&
+            isValidTransferItems(incoming().items) &&
+            isValidOptionalReceiptProof(incoming()) &&
+            incoming().totalSentQty == existing().totalSentQty &&
+            incoming().items.size() == existing().items.size() &&
+            incoming().totalReceivedQty is number && incoming().totalReceivedQty >= 0 &&
+            incoming().totalInTransitQty is number && incoming().totalInTransitQty >= 0 &&
+            incoming().totalDiscrepancyQty is number &&
+            incoming().receiverName is string && incoming().receiverName.size() >= 1 && incoming().receiverName.size() <= 120 &&
+            incoming().status in ['PARTIAL_RECEIVED', 'NEEDS_INSPECTION', 'RECEIVED_WITH_DISCREPANCY', 'COMPLETED'] &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'items', 'receiverUid', 'receiverName',
+              'totalReceivedQty', 'totalInTransitQty', 'totalDiscrepancyQty',
+              'receiptProof', 'updatedAt'
+            ]) &&
+            incoming().receiverUid == request.auth.uid &&
+            (
+              isSuperAdmin() ||
+              (existing().flowType == 'TOKO_TO_EVENT' && (isStaffEvent() || isSupervisorEvent())) ||
+              (existing().flowType == 'BOOTH_TO_EVENT' && (canEventStaffAccessBooth(existing().fromLocationId) || isSupervisorEvent())) ||
+              (existing().flowType in ['EVENT_TO_BOOTH', 'TOKO_TO_BOOTH'] && (isAssignedBooth(existing().toLocationId) || isSupervisorEvent())) ||
+              (existing().flowType == 'EVENT_TO_TOKO' && (isAdminToko() || isSupervisorEvent()))
+            )) ||
+          // Action 2: Supervisor approval to resolve discrepancy / inspection
+          (existing().status in ['NEEDS_INSPECTION', 'RECEIVED_WITH_DISCREPANCY'] &&
+            isValidTransferItems(incoming().items) &&
+            isValidOptionalResolution(incoming()) &&
+            incoming().totalSentQty == existing().totalSentQty &&
+            incoming().items.size() == existing().items.size() &&
+            incoming().totalInTransitQty is number && incoming().totalInTransitQty >= 0 &&
+            incoming().status == 'COMPLETED' &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'items', 'totalInTransitQty', 'discrepancyResolution', 'updatedAt'
+            ]) &&
+            incoming().discrepancyResolution != null &&
+            incoming().discrepancyResolution.resolvedByUid == request.auth.uid &&
+            (isSuperAdmin() || isSupervisorEvent())) ||
+          // Action 3: Authorized cancellation before completion
+          (existing().status in ['DRAFT', 'PENDING_DISPATCH', 'IN_TRANSIT', 'PARTIAL_RECEIVED', 'NEEDS_INSPECTION', 'RECEIVED_WITH_DISCREPANCY'] &&
+            isValidTransferItems(incoming().items) &&
+            isValidOptionalCancelInfo(incoming()) &&
+            incoming().totalSentQty == existing().totalSentQty &&
+            incoming().items.size() == existing().items.size() &&
+            incoming().totalInTransitQty is number && incoming().totalInTransitQty >= 0 &&
+            incoming().status == 'CANCELLED' &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'items', 'totalInTransitQty', 'cancelInfo', 'updatedAt'
+            ]) &&
+            incoming().cancelInfo != null &&
+            incoming().cancelInfo.cancelledByUid == request.auth.uid &&
+            (
+              isSuperAdmin() ||
+              isSupervisorEvent() ||
+              (existing().flowType == 'EVENT_TO_BOOTH' && canEventStaffAccessBooth(existing().toLocationId)) ||
+              (existing().status in ['DRAFT', 'PENDING_DISPATCH'] && existing().senderUid == request.auth.uid)
+            ))
+        );
+
+      allow delete: if false;
+    }
+
+    // =========================================================================
+    // 9. Audit Logs Collection (Append-Only Immutable Ledger)
+    // =========================================================================
+    match /auditLogs/{logId} {
+      allow get: if isVerified() && isValidId(logId) && (
+        (resource == null && isActiveStaff()) ||
+        (resource != null && existing().orgScope == 'kartustok-internal' && (
+          isCentralWarehouseOrSupervisor() ||
+          isAssignedBooth(existing().locationId)
+        ))
+      );
+
+      allow list: if isVerified() && existing().orgScope == 'kartustok-internal' && (
+        isCentralWarehouseOrSupervisor() ||
+        isAssignedBooth(existing().locationId)
+      );
+
+      allow create: if isVerified() &&
+        isValidId(logId) &&
+        isValidAuditLog(incoming()) &&
+        incoming().id == logId &&
+        incoming().actorUid == request.auth.uid &&
+        incoming().timestamp == request.time &&
+        (
+          isCentralWarehouseOrSupervisor() ||
+          isAssignedBooth(incoming().locationId) ||
+          (isStaffBooth() && incoming().actionType == 'RETURN_DISPATCH' &&
+            get(/databases/$(database)/documents/locations/$(incoming().locationId)).data.type == 'EVENT')
+        );
+
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    // =========================================================================
+    // 10. Courier Shipments Collection (Real-Time Transporter <-> PIC Event Handoff)
+    // =========================================================================
+    match /courierShipments/{shipmentId} {
+      allow get: if isVerified() && isValidId(shipmentId) && isActiveStaff() && (
+        resource == null || existing().orgScope == 'kartustok-internal'
+      );
+
+      allow list: if isVerified() && existing().orgScope == 'kartustok-internal' && isActiveStaff();
+
+      allow create: if isVerified() &&
+        isValidId(shipmentId) &&
+        isValidCourierShipment(incoming()) &&
+        incoming().id == shipmentId &&
+        incoming().createdByUid == request.auth.uid &&
+        incoming().status in ['DISIAPKAN', 'DALAM_PERJALANAN'] &&
+        incoming().eventStockCredited == false &&
+        (!('eventReceipt' in incoming()) || incoming().eventReceipt == null) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (isCentralWarehouseOrSupervisor() || isTransporter());
+
+      allow update: if isVerified() &&
+        isValidId(shipmentId) &&
+        incoming().id == existing().id &&
+        incoming().resi == existing().resi &&
+        incoming().createdByUid == existing().createdByUid &&
+        incoming().orgScope == existing().orgScope &&
+        isValidOrgScope(incoming().orgScope) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          // Action 1: Transporter transit / arrival (cannot self-complete or credit Storage Event)
+          (existing().status != 'SELESAI' &&
+            (isCentralWarehouseOrSupervisor() || isTransporter()) &&
+            incoming().status in ['DISIAPKAN', 'DALAM_PERJALANAN', 'TIBA_TUJUAN'] &&
+            incoming().eventStockCredited == existing().eventStockCredited &&
+            incoming().progressPercent is number && incoming().progressPercent >= 0 && incoming().progressPercent <= 100 &&
+            incoming().trackingMode is string && incoming().trackingMode in ['IDLE', 'SIMULATION', 'LIVE_GPS'] &&
+            isValidOptionalGpsPosition(incoming()) &&
+            incoming().logs is list && incoming().logs.size() <= 50 &&
+            (incoming().logs.size() == 0 || (incoming().logs[0] is map && incoming().logs[0].message is string && incoming().logs[0].message.size() <= 400)) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'progressPercent', 'trackingMode', 'currentPosition',
+              'kmStart', 'kmEnd', 'distanceKm', 'distanceMeters', 'logs', 'updatedAt'
+            ])) ||
+          // Action 2: PIC Storage Event / Booth / Supervisor / Admin confirms physical receipt -> SELESAI
+          (existing().status != 'SELESAI' &&
+            (isSuperAdmin() || isSupervisorEvent() || isStaffEvent() || (isStaffBooth() && existing().destinationStorage == 'STORAGE_BOOTH' && (!('targetBoothId' in existing()) || existing().targetBoothId == null || existing().targetBoothId == '' || isAssignedBooth(existing().targetBoothId)))) &&
+            incoming().status == 'SELESAI' &&
+            incoming().progressPercent is number && incoming().progressPercent >= 0 && incoming().progressPercent <= 100 &&
+            incoming().trackingMode is string && incoming().trackingMode in ['IDLE', 'SIMULATION', 'LIVE_GPS'] &&
+            incoming().eventStockCredited == true &&
+            incoming().logs is list && incoming().logs.size() <= 50 &&
+            (incoming().logs.size() == 0 || (incoming().logs[0] is map && incoming().logs[0].message is string && incoming().logs[0].message.size() <= 400)) &&
+            'eventReceipt' in incoming() &&
+            incoming().eventReceipt != null &&
+            isValidOptionalEventReceipt(incoming()) &&
+            incoming().eventReceipt.receivedByUid == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'progressPercent', 'trackingMode', 'eventReceipt', 'eventStockCredited', 'logs', 'updatedAt'
+            ])) ||
+          // Action 3: Admin / Supervisor / Gudang Toko edits shipment metadata before completion
+          (existing().status != 'SELESAI' &&
+            (isSuperAdmin() || isSupervisorEvent() || isAdminToko()) &&
+            incoming().status in ['DISIAPKAN', 'DALAM_PERJALANAN', 'TIBA_TUJUAN'] &&
+            incoming().eventStockCredited == false &&
+            incoming().courierName is string && incoming().courierName.size() >= 1 && incoming().courierName.size() <= 120 &&
+            incoming().courierPhone is string && incoming().courierPhone.size() <= 40 &&
+            incoming().vehicleLabel is string && incoming().vehicleLabel.size() <= 120 &&
+            incoming().destinationStorage is string && incoming().destinationStorage in ['STORAGE_EVENT', 'STORAGE_BOOTH', 'LAINNYA'] &&
+            (!('targetBoothId' in incoming()) || incoming().targetBoothId == null || (incoming().targetBoothId is string && incoming().targetBoothId.size() <= 64)) &&
+            (!('targetBoothName' in incoming()) || incoming().targetBoothName == null || (incoming().targetBoothName is string && incoming().targetBoothName.size() <= 120)) &&
+            incoming().logs is list && incoming().logs.size() <= 50 &&
+            (incoming().logs.size() == 0 || (incoming().logs[0] is map && incoming().logs[0].message is string && incoming().logs[0].message.size() <= 400)) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'courierName', 'courierPhone', 'vehicleLabel', 'taskType', 'taskNote',
+              'destinationStorage', 'targetBoothId', 'targetBoothName',
+              'kmStart', 'kmEnd', 'distanceKm', 'distanceMeters', 'itemsSummary', 'outboundIds', 'logs', 'updatedAt'
+            ])) ||
+          // Action 4: PIN-authorized KM metadata update (does not mutate status, items, or receipt)
+          ((isCentralWarehouseOrSupervisor() || isTransporter()) &&
+            (!('kmStart' in incoming()) || incoming().kmStart == null || (incoming().kmStart is number && incoming().kmStart >= 0)) &&
+            (!('kmEnd' in incoming()) || incoming().kmEnd == null || (incoming().kmEnd is number && incoming().kmEnd >= 0)) &&
+            (!('distanceKm' in incoming()) || incoming().distanceKm == null || (incoming().distanceKm is number && incoming().distanceKm >= 0)) &&
+            (!('distanceMeters' in incoming()) || incoming().distanceMeters == null || (incoming().distanceMeters is number && incoming().distanceMeters >= 0)) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'kmStart', 'kmEnd', 'distanceKm', 'distanceMeters', 'updatedAt'
+            ]))
+        );
+
+      allow delete: if isVerified() &&
+        isValidId(shipmentId) &&
+        existing().orgScope == 'kartustok-internal' &&
+        (isSuperAdmin() || isSupervisorEvent() || (isAdminToko() && existing().status != 'SELESAI') || (isStaffEvent() && existing().status != 'SELESAI' && existing().sourceStorage == 'STORAGE_EVENT'));
+    }
+
+    // =========================================================================
+    // 11. Role Settings Collection (Admin-Managed Checklist & Role Labels)
+    // =========================================================================
+    match /roleSettings/{settingId} {
+      allow get: if isVerified() && isValidId(settingId) && isActiveStaff() && (
+        resource == null || existing().orgScope == 'kartustok-internal'
+      );
+      allow list: if false;
+
+      allow create: if isVerified() &&
+        isValidId(settingId) &&
+        isValidRoleSettings(incoming()) &&
+        incoming().id == settingId &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (!('whitewashMeta' in incoming()) ||
+          incoming().whitewashMeta == null ||
+          incoming().whitewashMeta.executedByUid == request.auth.uid) &&
+        isSuperAdmin();
+
+      allow update: if isVerified() &&
+        isValidId(settingId) &&
+        isValidRoleSettings(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().orgScope == existing().orgScope &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['roles', 'whitewashMeta', 'boothSkuConfig', 'updatedByUid', 'updatedAt']) &&
+        (!('whitewashMeta' in incoming().diff(existing()).affectedKeys()) ||
+          incoming().whitewashMeta == null ||
+          incoming().whitewashMeta.executedByUid == request.auth.uid) &&
+        isSuperAdmin();
+
+      allow delete: if false;
+    }
+
+    // =========================================================================
+    // 12. Workspace Settings (Event Dates, Feature Toggles, Nav Order)
+    // =========================================================================
+    match /workspaceSettings/{settingId} {
+      allow get: if isVerified() && isValidId(settingId) && isActiveStaff() && (
+        resource == null || existing().orgScope == 'kartustok-internal'
+      );
+      allow list: if false;
+
+      allow create: if isVerified() &&
+        isValidId(settingId) &&
+        isValidWorkspaceSettings(incoming()) &&
+        incoming().id == settingId &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (isSuperAdmin() || isSupervisorEvent());
+
+      allow update: if isVerified() &&
+        isValidId(settingId) &&
+        isValidWorkspaceSettings(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().orgScope == existing().orgScope &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().updatedByUid == request.auth.uid && (
+          ((isSuperAdmin() || isSupervisorEvent()) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['dateConfig', 'featureSettings', 'navOrder', 'updatedByUid', 'updatedAt'])) ||
+          (isCentralWarehouseOrSupervisor() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['dateConfig', 'updatedByUid', 'updatedAt']))
+        );
+
+      allow delete: if false;
+    }
+
+    // =========================================================================
+    // 13. Stock Records (Live Dashboard / Kartu Stok per SKU)
+    // =========================================================================
+    match /stockRecords/{recordId} {
+      allow get: if isVerified() && isValidId(recordId) && isActiveStaff() && (
+        resource == null || existing().orgScope == 'kartustok-internal'
+      );
+      allow list: if isVerified() && isActiveStaff() && existing().orgScope == 'kartustok-internal';
+
+      allow create: if isVerified() &&
+        isValidId(recordId) &&
+        isValidStockRecord(incoming()) &&
+        incoming().id == recordId &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isCentralWarehouseOrSupervisor();
+
+      allow update: if isVerified() &&
+        isValidId(recordId) &&
+        isValidStockRecord(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().orgScope == existing().orgScope &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'no', 'barcode', 'plu', 'namaBarang',
+          'alokasiDcAwal', 'alokasiDcTambahan', 'alokasiIbt', 'out',
+          'sales', 'fisik', 'fisikByDate', 'fisikAkhir', 'soh',
+          'itemUpdatedAt', 'version', 'updatedByName', 'updatedByUid', 'updatedAt'
+        ]) &&
+        isCentralWarehouseOrSupervisor();
+
+      allow delete: if isVerified() &&
+        isValidId(recordId) &&
+        existing().orgScope == 'kartustok-internal' &&
+        isCentralWarehouseOrSupervisor();
+    }
+
+    // =========================================================================
+    // 14. Operational Records (Outbound, Sales, Jastiper, Opnames, Booth Receipts)
+    // =========================================================================
+    match /opsRecords/{recordId} {
+      allow get: if isVerified() && isValidId(recordId) && (
+        (resource == null && isActiveStaff()) ||
+        (resource != null && existing().orgScope == 'kartustok-internal' && (
+          isSuperAdmin() || isAdminToko() || isSupervisorEvent() || isUnscopedEventStaff() ||
+          (isScopedEventStaff() && (
+            existing().recordType in ['OUTBOUND', 'SALE', 'JASTIPER_KEEP', 'DAILY_OPNAME', 'FINAL_OPNAME', 'EVENT_OPNAME'] ||
+            (existing().recordType in ['BOOTH_OPNAME', 'BOOTH_RECEIPT'] && existing().boothId is string && existing().boothId in userDoc().assignedBoothIds)
+          )) ||
+          (existing().recordType in ['BOOTH_OPNAME', 'BOOTH_RECEIPT'] && existing().boothId is string && isAssignedBooth(existing().boothId))
+        ))
+      );
+      allow list: if isVerified() && existing().orgScope == 'kartustok-internal' && (
+        isSuperAdmin() || isAdminToko() || isSupervisorEvent() || isUnscopedEventStaff() ||
+        (isScopedEventStaff() && (
+          existing().recordType in ['OUTBOUND', 'SALE', 'JASTIPER_KEEP', 'DAILY_OPNAME', 'FINAL_OPNAME', 'EVENT_OPNAME'] ||
+          (existing().recordType in ['BOOTH_OPNAME', 'BOOTH_RECEIPT'] && existing().boothId is string && existing().boothId in userDoc().assignedBoothIds)
+        )) ||
+        (existing().recordType in ['BOOTH_OPNAME', 'BOOTH_RECEIPT'] && existing().boothId is string && isAssignedBooth(existing().boothId))
+      );
+
+      allow create: if isVerified() &&
+        isValidId(recordId) &&
+        isValidOpsRecord(incoming()) &&
+        incoming().id == recordId &&
+        incoming().createdByUid == request.auth.uid &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time && (
+          isSuperAdmin() || isAdminToko() || isSupervisorEvent() || isUnscopedEventStaff() ||
+          (isScopedEventStaff() && (
+            incoming().recordType in ['OUTBOUND', 'SALE', 'JASTIPER_KEEP', 'DAILY_OPNAME', 'FINAL_OPNAME', 'EVENT_OPNAME'] ||
+            (incoming().recordType in ['BOOTH_OPNAME', 'BOOTH_RECEIPT'] && incoming().boothId is string && incoming().boothId in userDoc().assignedBoothIds)
+          )) ||
+          (incoming().recordType in ['BOOTH_OPNAME', 'BOOTH_RECEIPT'] && incoming().boothId is string && isAssignedBooth(incoming().boothId))
+        );
+
+      allow update: if isVerified() &&
+        isValidId(recordId) &&
+        isValidOpsRecord(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().recordType == existing().recordType &&
+        incoming().orgScope == existing().orgScope &&
+        incoming().createdByUid == existing().createdByUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'boothId', 'recordDate', 'payload', 'clientCreatedAt', 'updatedByUid', 'updatedAt'
+        ]) && (
+          isSuperAdmin() || isAdminToko() || isSupervisorEvent() || isUnscopedEventStaff() ||
+          (isScopedEventStaff() && (
+            existing().recordType in ['OUTBOUND', 'SALE', 'JASTIPER_KEEP', 'DAILY_OPNAME', 'FINAL_OPNAME', 'EVENT_OPNAME'] ||
+            (existing().recordType in ['BOOTH_OPNAME', 'BOOTH_RECEIPT'] && existing().boothId is string && existing().boothId in userDoc().assignedBoothIds && incoming().boothId == existing().boothId)
+          )) ||
+          (existing().recordType in ['BOOTH_OPNAME', 'BOOTH_RECEIPT'] && existing().boothId is string && isAssignedBooth(existing().boothId) && incoming().boothId == existing().boothId)
+        );
+
+      allow delete: if isVerified() &&
+        isValidId(recordId) &&
+        existing().orgScope == 'kartustok-internal' &&
+        isCentralWarehouseOrSupervisor();
+    }
+
+    // Startup connection validation probe (read-only check)
+    match /test/connection {
+      allow get: if isSignedIn();
+      allow list, write: if false;
+    }
+  }
+}

@@ -9,6 +9,7 @@ import {
   AlertCircle,
   Trash2,
   X,
+  Shuffle,
 } from 'lucide-react';
 import type { ComputedStockItem, DateColumnsConfig } from '../types/stock';
 import {
@@ -19,6 +20,7 @@ import {
   parseBulkSalesText,
   type ParsedBulkSaleRow,
 } from '../utils/stockEngine';
+import { InputReviewModal, type ReviewPayload } from './InputReviewModal';
 
 interface BulkSalesInputCardProps {
   computedItems: ComputedStockItem[];
@@ -75,6 +77,7 @@ export const BulkSalesInputCard: React.FC<BulkSalesInputCardProps> = ({
   // Quick Grid state
   const [gridSearch, setGridSearch] = useState<string>('');
   const [gridQtyMap, setGridQtyMap] = useState<Record<string, number>>({});
+  const [reviewPayload, setReviewPayload] = useState<ReviewPayload | null>(null);
 
   useEffect(() => {
     if (
@@ -154,6 +157,82 @@ export const BulkSalesInputCard: React.FC<BulkSalesInputCardProps> = ({
     setErrorMsg(null);
   };
 
+  const buildRandomSampleText = (delimiter: '\t' | ',' = '\t'): string => {
+    const header = ['BARCODE', 'PLU', 'NAMA BARANG', 'TANGGAL', 'QTY'].join(delimiter);
+    const candidateDates =
+      dateConfig.outDates.length > 0 ? dateConfig.outDates : [resolvedDefaultDate];
+    const fallbackCatalog = [
+      {
+        barcode: '8801108000341',
+        plu: '3118003',
+        namaBarang: 'AVEENO BABY 2IN1 FOAM WASH & SHP 400ML',
+      },
+      {
+        barcode: '8999999051212',
+        plu: '4120512',
+        namaBarang: 'JOHNSONS BABY BATH MILK + RICE 500ML',
+      },
+      {
+        barcode: '8992753102014',
+        plu: '5201021',
+        namaBarang: 'CETAPHIL GENTLE SKIN CLEANSER 500ML',
+      },
+      {
+        barcode: '8993189270123',
+        plu: '6189270',
+        namaBarang: 'NIVEA SOFT MOISTURIZING CREAM 200ML',
+      },
+      {
+        barcode: '8991002104456',
+        plu: '7102104',
+        namaBarang: 'WARDAH UV SHIELD SPF 50 SUNSCREEN 40ML',
+      },
+    ];
+    const pool = computedItems.length > 0 ? [...computedItems] : fallbackCatalog;
+    // Shuffle copy
+    for (let i = pool.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [pool[i], pool[j]] = [pool[j], pool[i]];
+    }
+    const rowCount = Math.min(pool.length, Math.max(5, Math.min(12, pool.length)));
+    const rows: string[] = [];
+    for (let i = 0; i < rowCount; i++) {
+      const item = pool[i];
+      const slot = candidateDates[Math.floor(Math.random() * candidateDates.length)];
+      const qty = Math.floor(Math.random() * 14) + 1; // 1..14 pcs
+      const safeName =
+        delimiter === ',' && item.namaBarang.includes(',')
+          ? `"${item.namaBarang.replace(/"/g, '""')}"`
+          : item.namaBarang;
+      rows.push([item.barcode || '', item.plu || '', safeName, slot, String(qty)].join(delimiter));
+    }
+    return `${header}\n${rows.join('\n')}`;
+  };
+
+  const handleGenerateRandomSample = () => {
+    const sample = buildRandomSampleText('\t');
+    setPasteText(sample);
+    setErrorMsg(null);
+    const parsed = parseBulkSalesText(sample, computedItems, resolvedDefaultDate);
+    setPreviewRows(parsed.entries);
+    setDetectedFormat(parsed.detectedFormat);
+    setSkippedZeroCount(parsed.skippedZeroCount);
+    setSourceLabel('Data Acak Uji (Belum Disimpan)');
+  };
+
+  const handleDownloadRandomCsv = () => {
+    const csv = buildRandomSampleText(',');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `contoh-data-acak-penjualan-${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
+
   const previewStats = useMemo(() => {
     const selected = previewRows.filter((r) => r.selected && r.qty > 0);
     const totalQty = selected.reduce((sum, r) => sum + r.qty, 0);
@@ -204,38 +283,82 @@ export const BulkSalesInputCard: React.FC<BulkSalesInputCardProps> = ({
   const handleCommitPreview = () => {
     const chosen = previewRows.filter((r) => r.selected && r.qty > 0);
     if (chosen.length === 0) return;
+    const totalQty = chosen.reduce((s, r) => s + r.qty, 0);
+    const newSkuCount = chosen.filter((r) => r.matchedItemId === null).length;
 
-    const result = onCommitBulkSales(
-      chosen.map((r) => ({
-        itemId: r.matchedItemId,
-        barcode: r.barcode,
-        plu: r.plu,
-        namaBarang: r.namaBarang,
-        dateSlot: r.dateSlot || resolvedDefaultDate,
-        qty: r.qty,
+    setReviewPayload({
+      title: 'Peninjauan Penjualan Massal / Template',
+      question: 'Apakah sudah benar?',
+      subtitle:
+        'Semua penjualan terpilih akan memperbarui kolom SALES Dashboard dan otomatis menyaring ke Storage Booth sesuai katalog masing-masing Booth.',
+      confirmTone: 'slate',
+      confirmLabel: 'Ya, Sudah Benar & Simpan Penjualan',
+      metadata: [
+        { label: 'Sumber Data', value: sourceLabel || 'Template / Salinan Data' },
+        { label: 'Jumlah Baris Terpilih', value: `${chosen.length} baris` },
+        {
+          label: 'Total Qty Terjual',
+          value: `${totalQty.toLocaleString('id-ID')} pcs`,
+          emphasis: true,
+        },
+        {
+          label: 'SKU Baru',
+          value:
+            newSkuCount > 0
+              ? autoAddNewSkus
+                ? `${newSkuCount} SKU akan dibuat otomatis`
+                : `${newSkuCount} SKU belum cocok akan dilewati`
+              : 'Semua SKU cocok dengan Dashboard',
+        },
+      ],
+      warnings:
+        newSkuCount > 0 && !autoAddNewSkus
+          ? [`${newSkuCount} baris dengan SKU belum cocok akan dilewati saat disimpan.`]
+          : undefined,
+      items: chosen.slice(0, 60).map((r) => ({
+        skuLabel: r.namaBarang,
+        codeLabel: [r.barcode, r.plu ? `PLU ${r.plu}` : ''].filter(Boolean).join(' · '),
+        qtyLabel: `${r.qty.toLocaleString('id-ID')} pcs`,
+        extraLabel: `${r.dateSlot || resolvedDefaultDate}${r.matchedItemId ? '' : ' (SKU Baru)'}`,
+        isWarning: r.matchedItemId === null,
       })),
-      autoAddNewSkus
-    );
+      onConfirm: () => {
+        const result = onCommitBulkSales(
+          chosen.map((r) => ({
+            itemId: r.matchedItemId,
+            barcode: r.barcode,
+            plu: r.plu,
+            namaBarang: r.namaBarang,
+            dateSlot: r.dateSlot || resolvedDefaultDate,
+            qty: r.qty,
+          })),
+          autoAddNewSkus
+        );
 
-    if (result.savedCount > 0) {
-      const extraParts: string[] = [];
-      if (result.createdSkuCount > 0) {
-        extraParts.push(`${result.createdSkuCount} SKU baru ditambahkan ke Kartu Stok`);
-      }
-      if (result.skippedUnmatchedCount > 0) {
-        extraParts.push(`${result.skippedUnmatchedCount} baris belum cocok dilewati`);
-      }
-      const suffix = extraParts.length > 0 ? ` (${extraParts.join(', ')})` : '';
-      onSuccess(
-        `Berhasil menyimpan ${result.savedCount} transaksi penjualan massal (${result.totalQty.toLocaleString('id-ID')} pcs)${suffix}.`
-      );
-      setPreviewRows([]);
-      setPasteText('');
-      setSourceLabel('');
-      setErrorMsg(null);
-    } else {
-      setErrorMsg('Tidak ada transaksi yang tersimpan. Pastikan produk sudah cocok atau aktifkan tambah SKU baru.');
-    }
+        setReviewPayload(null);
+        if (result.savedCount > 0) {
+          const extraParts: string[] = [];
+          if (result.createdSkuCount > 0) {
+            extraParts.push(`${result.createdSkuCount} SKU baru ditambahkan ke Dashboard`);
+          }
+          if (result.skippedUnmatchedCount > 0) {
+            extraParts.push(`${result.skippedUnmatchedCount} baris belum cocok dilewati`);
+          }
+          const suffix = extraParts.length > 0 ? ` (${extraParts.join(', ')})` : '';
+          onSuccess(
+            `Berhasil menyimpan ${result.savedCount} transaksi penjualan massal (${result.totalQty.toLocaleString('id-ID')} pcs)${suffix}.`
+          );
+          setPreviewRows([]);
+          setPasteText('');
+          setSourceLabel('');
+          setErrorMsg(null);
+        } else {
+          setErrorMsg(
+            'Tidak ada transaksi yang tersimpan. Pastikan produk sudah cocok atau aktifkan tambah SKU baru.'
+          );
+        }
+      },
+    });
   };
 
   // Quick Grid helpers
@@ -275,13 +398,34 @@ export const BulkSalesInputCard: React.FC<BulkSalesInputCardProps> = ({
       }));
 
     if (entries.length === 0) return;
-    const result = onCommitBulkSales(entries, false);
-    if (result.savedCount > 0) {
-      onSuccess(
-        `Berhasil menyimpan ${result.savedCount} penjualan pada tanggal ${resolvedDefaultDate} (${result.totalQty.toLocaleString('id-ID')} pcs).`
-      );
-      setGridQtyMap({});
-    }
+    const totalQty = entries.reduce((s, e) => s + e.qty, 0);
+
+    setReviewPayload({
+      title: 'Peninjauan Input Penjualan Massal Langsung',
+      question: 'Apakah sudah benar?',
+      confirmTone: 'slate',
+      confirmLabel: 'Ya, Sudah Benar & Simpan',
+      metadata: [
+        { label: 'Tanggal Penjualan', value: resolvedDefaultDate },
+        { label: 'Produk Diisi', value: `${entries.length} SKU` },
+        { label: 'Total Qty Terjual', value: `${totalQty.toLocaleString('id-ID')} pcs`, emphasis: true },
+      ],
+      items: entries.slice(0, 60).map((e) => ({
+        skuLabel: e.namaBarang,
+        codeLabel: [e.barcode, e.plu ? `PLU ${e.plu}` : ''].filter(Boolean).join(' · '),
+        qtyLabel: `${e.qty.toLocaleString('id-ID')} pcs`,
+      })),
+      onConfirm: () => {
+        const result = onCommitBulkSales(entries, false);
+        setReviewPayload(null);
+        if (result.savedCount > 0) {
+          onSuccess(
+            `Berhasil menyimpan ${result.savedCount} penjualan pada tanggal ${resolvedDefaultDate} (${result.totalQty.toLocaleString('id-ID')} pcs).`
+          );
+          setGridQtyMap({});
+        }
+      },
+    });
   };
 
   const renderDateSelector = (label: string) => (
@@ -498,13 +642,31 @@ export const BulkSalesInputCard: React.FC<BulkSalesInputCardProps> = ({
           <div className="space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
               {renderDateSelector('Tanggal Default (bila baris tanpa kolom tanggal)')}
-              <button
-                type="button"
-                onClick={handleFillExamplePaste}
-                className="px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap self-start sm:self-auto"
-              >
-                Isi Contoh Data
-              </button>
+              <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+                <button
+                  type="button"
+                  onClick={handleFillExamplePaste}
+                  className="px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap"
+                >
+                  Isi Contoh Data
+                </button>
+                <button
+                  type="button"
+                  onClick={handleGenerateRandomSample}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-blue-700 bg-blue-50 border border-blue-200 rounded-lg hover:bg-blue-100 transition-colors whitespace-nowrap"
+                >
+                  <Shuffle className="w-3.5 h-3.5" />
+                  Buat Data Acak Uji
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDownloadRandomCsv}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Unduh CSV Acak
+                </button>
+              </div>
             </div>
 
             <div>
@@ -590,7 +752,7 @@ export const BulkSalesInputCard: React.FC<BulkSalesInputCardProps> = ({
                   className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-50 transition-colors whitespace-nowrap"
                 >
                   <CheckCircle2 className="w-3.5 h-3.5" />
-                  Simpan {gridSummary.filledCount > 0 ? `${gridSummary.filledCount} Penjualan` : 'Penjualan Massal'}
+                  Tinjau {gridSummary.filledCount > 0 ? `${gridSummary.filledCount} Penjualan` : 'Penjualan Massal'}
                 </button>
               </div>
             </div>
@@ -609,7 +771,7 @@ export const BulkSalesInputCard: React.FC<BulkSalesInputCardProps> = ({
                         <th className="py-2.5 px-3 min-w-[125px]">Barcode</th>
                         <th className="py-2.5 px-3 min-w-[85px]">PLU</th>
                         <th className="py-2.5 px-3 min-w-[230px]">Nama Barang</th>
-                        <th className="py-2.5 px-3 text-right whitespace-nowrap">Sales Kartu Stok</th>
+                        <th className="py-2.5 px-3 text-right whitespace-nowrap">Sales Dashboard</th>
                         <th className="py-2.5 px-3 text-right w-32 bg-blue-50/50 text-blue-950">
                           Qty Terjual
                         </th>
@@ -695,7 +857,7 @@ export const BulkSalesInputCard: React.FC<BulkSalesInputCardProps> = ({
                     <>
                       <span aria-hidden="true">·</span>
                       <span className="text-amber-700 font-medium">
-                        {previewStats.newSkuCount} SKU belum ada di Kartu Stok
+                        {previewStats.newSkuCount} SKU belum ada di Dashboard
                       </span>
                     </>
                   )}
@@ -730,7 +892,7 @@ export const BulkSalesInputCard: React.FC<BulkSalesInputCardProps> = ({
                   className="rounded border-slate-300 text-blue-700 focus:ring-blue-600"
                 />
                 <span>
-                  Tambahkan SKU baru secara otomatis ke Kartu Stok (atau pilih produk yang cocok di
+                  Tambahkan SKU baru secara otomatis ke Dashboard (atau pilih produk yang cocok di
                   kolom pencocokan)
                 </span>
               </label>
@@ -859,13 +1021,14 @@ export const BulkSalesInputCard: React.FC<BulkSalesInputCardProps> = ({
                 className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 text-xs font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
               >
                 <CheckCircle2 className="w-4 h-4" />
-                Simpan {previewStats.selectedCount} Penjualan (
+                Tinjau {previewStats.selectedCount} Penjualan (
                 {previewStats.totalQty.toLocaleString('id-ID')} pcs)
               </button>
             </div>
           </div>
         )}
       </div>
+      <InputReviewModal review={reviewPayload} onClose={() => setReviewPayload(null)} />
     </div>
   );
 };

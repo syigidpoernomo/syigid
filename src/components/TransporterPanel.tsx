@@ -13,35 +13,132 @@ import {
   Trash2,
   X,
   Download,
-  Pencil,
   MapPin,
   LocateFixed,
   AlertTriangle,
   Loader2,
+  QrCode,
+  Navigation,
+  Clock,
+  Square,
+  FileText,
+  Map as MapIcon,
+  PackageCheck,
+  Play,
+  Flag,
+  Lock,
+  Unlock,
 } from 'lucide-react';
+import { ShipmentQrLabelModal, ShipmentQrScannerModal } from './ShipmentQrTools';
+import {
+  StorageEventReceiptModal,
+  type CatalogSkuOption,
+} from './StorageEventReceiptModal';
+import {
+  SuratJalanModal,
+  buildSuratJalanFromShipment,
+  type SuratJalanDocumentData,
+} from './SuratJalanModal';
+import { RouteReportModal } from './RouteReportModal';
+import { InputReviewModal, type ReviewPayload } from './InputReviewModal';
 import type {
+  BoothProfile,
   CourierShipment,
   OutboundRecord,
   PlacePoint,
+  ShipmentDestinationType,
+  ShipmentReceiptLine,
   ShipmentStatus,
+  TrackingLog,
+  TransporterTaskType,
 } from '../types/stock';
+
+const TASK_TYPE_OPTIONS: Array<{
+  value: TransporterTaskType;
+  label: string;
+  shortLabel: string;
+  badgeClass: string;
+  notePlaceholder: string;
+}> = [
+  {
+    value: 'KIRIM_BARANG',
+    label: 'Kirim Barang',
+    shortLabel: 'Kirim',
+    badgeClass: 'bg-blue-50 text-blue-800 border-blue-200',
+    notePlaceholder: 'Misal: Kirim stok tambahan ke venue',
+  },
+  {
+    value: 'AMBIL_BARANG',
+    label: 'Ambil Barang',
+    shortLabel: 'Ambil',
+    badgeClass: 'bg-amber-50 text-amber-800 border-amber-200',
+    notePlaceholder: 'Misal: Ambil dus tester / retur dari DC atau toko',
+  },
+  {
+    value: 'ANTAR_ORANG',
+    label: 'Antar Orang',
+    shortLabel: 'Antar Orang',
+    badgeClass: 'bg-emerald-50 text-emerald-800 border-emerald-200',
+    notePlaceholder: 'Misal: Antar Kak Rina & tim booth ke lokasi event',
+  },
+];
+
+function getTaskTypeMeta(taskType?: TransporterTaskType) {
+  return (
+    TASK_TYPE_OPTIONS.find((opt) => opt.value === (taskType || 'KIRIM_BARANG')) ||
+    TASK_TYPE_OPTIONS[0]
+  );
+}
 
 const MAPS_API_KEY = import.meta.env.VITE_GOOGLE_MAPS_API_KEY || '';
 const DEFAULT_CENTER = { lat: -6.2088, lng: 106.8456 };
+const GEOFENCE_DEPARTURE_METERS = 150;
+const GEOFENCE_ARRIVAL_METERS = 150;
 
 interface TransporterPanelProps {
   shipments: CourierShipment[];
+  outbounds?: OutboundRecord[];
+  booths?: BoothProfile[];
+  eventName?: string;
   draftOutbound: OutboundRecord | null;
+  canConfirmEventReceipt?: boolean;
+  canConfirmBoothReceipt?: boolean;
+  defaultPicName?: string;
+  catalogItems?: CatalogSkuOption[];
   onClearDraftOutbound: () => void;
   onCreateShipment: (shipment: CourierShipment) => void;
-  onUpdateShipment: (id: string, updater: (s: CourierShipment) => CourierShipment) => void;
+  onUpdateShipment: (
+    id: string,
+    updater: (s: CourierShipment) => CourierShipment,
+    options?: { pinAlreadyVerified?: boolean }
+  ) => void;
+  onAutoAdvanceShipment?: (id: string, updater: (s: CourierShipment) => CourierShipment) => void;
+  onRequestKmPin?: (actionDescription: string, onAuthorized: () => void) => void;
+  onOpenPinSettings?: () => void;
+  onConfirmEventReceipt?: (
+    shipment: CourierShipment,
+    payload: {
+      receivedByName: string;
+      notes: string;
+      items: ShipmentReceiptLine[];
+    }
+  ) => void;
+  onConfirmBoothReceipt?: (
+    shipment: CourierShipment,
+    boothId: string,
+    payload: {
+      receivedByName: string;
+      notes: string;
+      items: ShipmentReceiptLine[];
+    }
+  ) => void;
   onDeleteShipment: (id: string) => void;
 }
 
 const STATUS_OPTIONS: Array<{ value: ShipmentStatus; label: string; colorClass: string }> = [
   { value: 'DISIAPKAN', label: 'Disiapkan', colorClass: 'text-slate-700' },
   { value: 'DALAM_PERJALANAN', label: 'Dikirim', colorClass: 'text-blue-700' },
-  { value: 'TIBA_TUJUAN', label: 'Tiba di Tujuan', colorClass: 'text-amber-700' },
+  { value: 'TIBA_TUJUAN', label: 'Menunggu Diterima PIC', colorClass: 'text-amber-700' },
   { value: 'SELESAI', label: 'Selesai', colorClass: 'text-emerald-700' },
 ];
 
@@ -94,6 +191,40 @@ function formatDuration(millis?: number): string {
   const hours = Math.floor(totalMin / 60);
   const mins = totalMin % 60;
   return mins > 0 ? `${hours}j ${mins}m` : `${hours} jam`;
+}
+
+function haversineDistanceMeters(
+  lat1: number,
+  lng1: number,
+  lat2: number,
+  lng2: number
+): number {
+  const R = 6371000;
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(toRad(lat1)) *
+      Math.cos(toRad(lat2)) *
+      Math.sin(dLng / 2) *
+      Math.sin(dLng / 2);
+  return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+function formatDistanceMeters(meters: number): string {
+  if (meters < 1000) return `${Math.round(meters)} m`;
+  return `${(meters / 1000).toFixed(2)} km`;
+}
+
+function buildStatusProgress(status: ShipmentStatus): number {
+  if (status === 'SELESAI' || status === 'TIBA_TUJUAN') return 100;
+  if (status === 'DALAM_PERJALANAN') return 50;
+  return 0;
+}
+
+function getStatusLabel(status: ShipmentStatus): string {
+  return STATUS_OPTIONS.find((opt) => opt.value === status)?.label || status;
 }
 
 // Quota-efficient on-demand Places API (New) Text Search field (1 request per click, never per keystroke)
@@ -451,15 +582,34 @@ const RouteDistanceLayer: React.FC<{
 
 const TransporterWorkspace: React.FC<TransporterPanelProps & { hasMapsKey: boolean }> = ({
   shipments,
+  outbounds = [],
+  booths = [],
+  eventName,
   draftOutbound,
+  canConfirmEventReceipt = true,
+  canConfirmBoothReceipt = false,
+  defaultPicName = '',
+  catalogItems = [],
   onClearDraftOutbound,
   onCreateShipment,
   onUpdateShipment,
+  onAutoAdvanceShipment,
+  onRequestKmPin,
+  onOpenPinSettings,
+  onConfirmEventReceipt,
+  onConfirmBoothReceipt,
   onDeleteShipment,
   hasMapsKey,
 }) => {
   const [transporterName, setTransporterName] = useState('');
   const [vehicleLabel, setVehicleLabel] = useState('');
+  const [taskType, setTaskType] = useState<TransporterTaskType>('KIRIM_BARANG');
+  const [taskNote, setTaskNote] = useState('');
+  const [destinationStorage, setDestinationStorage] =
+    useState<ShipmentDestinationType>('STORAGE_EVENT');
+  const [sourceStorage, setSourceStorage] = useState<'STORAGE_TOKO' | 'STORAGE_EVENT'>('STORAGE_TOKO');
+  const activeBooths = useMemo(() => booths.filter((b) => b.isActive), [booths]);
+  const [targetBoothId, setTargetBoothId] = useState('');
   const [originPlace, setOriginPlace] = useState<PlacePoint | null>(null);
   const [destPlace, setDestPlace] = useState<PlacePoint | null>(null);
   const [originText, setOriginText] = useState('');
@@ -469,6 +619,7 @@ const TransporterWorkspace: React.FC<TransporterPanelProps & { hasMapsKey: boole
   const [kmStartInput, setKmStartInput] = useState('');
   const [kmEndInput, setKmEndInput] = useState('');
   const [distanceKmInput, setDistanceKmInput] = useState('');
+  const [formKmUnlocked, setFormKmUnlocked] = useState(false);
   const [computedDurationMillis, setComputedDurationMillis] = useState<number | undefined>(undefined);
   const [isComputingRoute, setIsComputingRoute] = useState(false);
   const [locatingOrigin, setLocatingOrigin] = useState(false);
@@ -479,21 +630,91 @@ const TransporterWorkspace: React.FC<TransporterPanelProps & { hasMapsKey: boole
 
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<'ALL' | ShipmentStatus>('ALL');
+  const [taskFilter, setTaskFilter] = useState<'ALL' | TransporterTaskType>('ALL');
 
   // Optional static route preview when clicking a shipment row with coordinates
   const [previewShipmentId, setPreviewShipmentId] = useState<string | null>(null);
 
-  // Inline KM edit state for table rows
+  // Inline KM edit state for table rows (PIN-verified)
   const [editingKmId, setEditingKmId] = useState<string | null>(null);
   const [editKmStart, setEditKmStart] = useState('');
   const [editKmEnd, setEditKmEnd] = useState('');
   const [editDistanceKm, setEditDistanceKm] = useState('');
+  const verifiedKmEditIdRef = useRef<string | null>(null);
+
+  // QR Scanner, QR Label, Surat Jalan & PIC Storage Event Receipt Modal state
+  const [qrScannerOpen, setQrScannerOpen] = useState(false);
+  const [qrLabelShipment, setQrLabelShipment] = useState<CourierShipment | null>(null);
+  const [lastCreatedShipment, setLastCreatedShipment] = useState<CourierShipment | null>(null);
+  const [suratJalanDoc, setSuratJalanDoc] = useState<SuratJalanDocumentData | null>(null);
+  const [routeReportShipment, setRouteReportShipment] = useState<CourierShipment | null>(null);
+  const [receiptTargetShipment, setReceiptTargetShipment] = useState<CourierShipment | null>(null);
+  const [attachedOutboundIds, setAttachedOutboundIds] = useState<string[]>([]);
+  const [showOutboundPicker, setShowOutboundPicker] = useState(false);
+  const [reviewPayload, setReviewPayload] = useState<ReviewPayload | null>(null);
+
+  // Expandable status timeline logs per shipment
+  const [expandedLogId, setExpandedLogId] = useState<string | null>(null);
+
+  // Live GPS Geofencing Auto-Status state
+  const [activeGpsShipmentId, setActiveGpsShipmentId] = useState<string | null>(null);
+  const [gpsMetrics, setGpsMetrics] = useState<{
+    distOriginM: number;
+    distDestM: number;
+    updatedAt: string;
+  } | null>(null);
+  const [gpsError, setGpsError] = useState<string | null>(null);
+  const [gpsNotice, setGpsNotice] = useState<string | null>(null);
+  const gpsWatchIdRef = useRef<number | null>(null);
+  const shipmentsRef = useRef(shipments);
+  shipmentsRef.current = shipments;
+
+  const applyAutoShipmentUpdate = onAutoAdvanceShipment || onUpdateShipment;
+
+  const unlinkedOutbounds = useMemo(
+    () => outbounds.filter((o) => !o.shipmentId),
+    [outbounds]
+  );
+
+  useEffect(() => {
+    const validIds = new Set(unlinkedOutbounds.map((o) => o.id));
+    setAttachedOutboundIds((prev) => prev.filter((id) => validIds.has(id)));
+  }, [unlinkedOutbounds]);
 
   useEffect(() => {
     if (draftOutbound && !draftOutbound.shipmentId) {
       setDestText((prev) => prev || draftOutbound.recipient || '');
+      setDestinationStorage(draftOutbound.bypassToBooth ? 'STORAGE_BOOTH' : 'STORAGE_EVENT');
+      setAttachedOutboundIds((prev) =>
+        prev.includes(draftOutbound.id) ? prev : [draftOutbound.id, ...prev]
+      );
     }
   }, [draftOutbound]);
+
+  const selectedOutboundsForShipment = useMemo(() => {
+    const picked = new Map<string, OutboundRecord>();
+    if (draftOutbound && !draftOutbound.shipmentId) {
+      picked.set(draftOutbound.id, draftOutbound);
+    }
+    for (const o of unlinkedOutbounds) {
+      if (attachedOutboundIds.includes(o.id)) {
+        picked.set(o.id, o);
+      }
+    }
+    return Array.from(picked.values());
+  }, [draftOutbound, unlinkedOutbounds, attachedOutboundIds]);
+
+  const openSuratJalanForShipment = useCallback(
+    (shipment: CourierShipment) => {
+      setSuratJalanDoc(
+        buildSuratJalanFromShipment(shipment, {
+          eventName,
+          outbounds,
+        })
+      );
+    },
+    [eventName, outbounds]
+  );
 
   const handleDistanceComputed = useCallback((distanceMeters: number, durationMillis: number) => {
     if (distanceMeters > 0) {
@@ -555,17 +776,21 @@ const TransporterWorkspace: React.FC<TransporterPanelProps & { hasMapsKey: boole
   const filteredShipments = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return shipments.filter((s) => {
+      const sTask = s.taskType || 'KIRIM_BARANG';
       if (statusFilter !== 'ALL' && s.status !== statusFilter) return false;
+      if (taskFilter !== 'ALL' && sTask !== taskFilter) return false;
       if (!q) return true;
       return (
         s.resi.toLowerCase().includes(q) ||
         s.courierName.toLowerCase().includes(q) ||
         s.vehicleLabel.toLowerCase().includes(q) ||
+        (s.taskNote || '').toLowerCase().includes(q) ||
+        getTaskTypeMeta(s.taskType).label.toLowerCase().includes(q) ||
         s.origin.name.toLowerCase().includes(q) ||
         s.destination.name.toLowerCase().includes(q)
       );
     });
-  }, [shipments, searchQuery, statusFilter]);
+  }, [shipments, searchQuery, statusFilter, taskFilter]);
 
   const totalDistanceKm = useMemo(() => {
     return filteredShipments.reduce((sum, s) => {
@@ -573,6 +798,20 @@ const TransporterWorkspace: React.FC<TransporterPanelProps & { hasMapsKey: boole
       return sum + (km ?? 0);
     }, 0);
   }, [filteredShipments]);
+
+  const kmByTaskType = useMemo(() => {
+    const summary: Record<TransporterTaskType, { count: number; km: number }> = {
+      KIRIM_BARANG: { count: 0, km: 0 },
+      AMBIL_BARANG: { count: 0, km: 0 },
+      ANTAR_ORANG: { count: 0, km: 0 },
+    };
+    for (const s of shipments) {
+      const t: TransporterTaskType = s.taskType || 'KIRIM_BARANG';
+      summary[t].count += 1;
+      summary[t].km += getShipmentDistanceKm(s) ?? 0;
+    }
+    return summary;
+  }, [shipments]);
 
   const previewShipment = useMemo(
     () => shipments.find((s) => s.id === previewShipmentId) || null,
@@ -635,6 +874,10 @@ const TransporterWorkspace: React.FC<TransporterPanelProps & { hasMapsKey: boole
 
     const nowIso = new Date().toISOString();
     const resi = `TRP-${nowIso.slice(2, 10).replace(/-/g, '')}-${Math.floor(100 + Math.random() * 900)}`;
+    const matchedBooth =
+      destinationStorage === 'STORAGE_BOOTH'
+        ? activeBooths.find((b) => b.id === targetBoothId)
+        : undefined;
 
     const newShipment: CourierShipment = {
       id: `ship-${Date.now()}`,
@@ -643,19 +886,20 @@ const TransporterWorkspace: React.FC<TransporterPanelProps & { hasMapsKey: boole
       courierPhone: '-',
       vehicleLabel: vehicleLabel.trim() || '-',
       status: 'DISIAPKAN',
+      taskType,
+      taskNote: taskNote.trim() || undefined,
+      sourceStorage,
+      destinationStorage,
+      targetBoothId: matchedBooth?.id,
+      targetBoothName: matchedBooth?.name,
       createdAt: nowIso,
-      outboundIds: draftOutbound && !draftOutbound.shipmentId ? [draftOutbound.id] : [],
-      itemsSummary:
-        draftOutbound && !draftOutbound.shipmentId
-          ? [
-              {
-                itemId: draftOutbound.itemId,
-                plu: draftOutbound.plu,
-                namaBarang: draftOutbound.namaBarang,
-                qty: draftOutbound.qty,
-              },
-            ]
-          : [],
+      outboundIds: selectedOutboundsForShipment.map((o) => o.id),
+      itemsSummary: selectedOutboundsForShipment.map((o) => ({
+        itemId: o.itemId,
+        plu: o.plu,
+        namaBarang: o.namaBarang,
+        qty: o.qty,
+      })),
       origin: finalOrigin,
       destination: finalDest,
       kmStart,
@@ -665,51 +909,278 @@ const TransporterWorkspace: React.FC<TransporterPanelProps & { hasMapsKey: boole
       durationMillis: computedDurationMillis,
       progressPercent: 0,
       trackingMode: 'IDLE',
-      logs: [],
+      eventStockCredited: false,
+      logs: [
+        {
+          id: `log-init-${Date.now()}`,
+          timestamp: nowIso,
+          status: 'DISIAPKAN',
+          message: 'Resi dibuat · Paket sedang disiapkan',
+        },
+      ],
     };
 
-    onCreateShipment(newShipment);
-    setSuccessMsg(
-      `Pengiriman ${resi} (${newShipment.courierName})${
-        distanceKm !== undefined ? ` · ${formatKm(distanceKm)} km` : ''
-      } tersimpan.`
-    );
-    setTransporterName('');
-    setVehicleLabel('');
-    setOriginPlace(null);
-    setDestPlace(null);
-    setOriginText('');
-    setDestText('');
-    setMapPickMode(null);
-    setKmStartInput('');
-    setKmEndInput('');
-    setDistanceKmInput('');
-    setComputedDurationMillis(undefined);
-    setRouteError(null);
-    setFormError(null);
-    setPreviewShipmentId(newShipment.id);
-    onClearDraftOutbound();
+    const warnings: string[] = [];
+    if (destinationStorage === 'STORAGE_BOOTH' && !matchedBooth) {
+      warnings.push('Booth tujuan spesifik belum dipilih. Pengiriman akan ditujukan ke Booth aktif default.');
+    }
+
+    const storageLabel = (code: 'STORAGE_TOKO' | ShipmentDestinationType) =>
+      code === 'STORAGE_TOKO'
+        ? 'Storage Toko'
+        : code === 'STORAGE_EVENT'
+        ? 'Storage Event'
+        : code === 'STORAGE_BOOTH'
+        ? matchedBooth
+          ? `Storage Booth (${matchedBooth.name})`
+          : 'Storage Booth'
+        : 'Tujuan Lainnya';
+
+    const totalAttachedQty = (newShipment.itemsSummary || []).reduce((s, it) => s + it.qty, 0);
+
+    setReviewPayload({
+      title: 'Peninjauan Pengiriman Transporter',
+      question: 'Apakah sudah benar?',
+      subtitle: 'Periksa kembali rute, nama transporter, muatan barang, dan estimasi kilometer sebelum resi dibuat.',
+      confirmTone: 'slate',
+      confirmLabel: 'Ya, Sudah Benar & Buat Resi',
+      warnings,
+      metadata: [
+        { label: 'Jenis Tugas', value: getTaskTypeMeta(taskType).label },
+        { label: 'Transporter / Kendaraan', value: `${newShipment.courierName} · ${newShipment.vehicleLabel}`, emphasis: true },
+        ...(newShipment.taskNote ? [{ label: 'Keterangan / Penumpang', value: newShipment.taskNote }] : []),
+        { label: 'Rute Storage', value: `${storageLabel(sourceStorage)} → ${storageLabel(destinationStorage)}` },
+        { label: 'Asal', value: finalOrigin.name },
+        { label: 'Tujuan', value: finalDest.name },
+        {
+          label: 'Muatan Barang',
+          value:
+            newShipment.itemsSummary && newShipment.itemsSummary.length > 0
+              ? `${newShipment.itemsSummary.length} baris · ${totalAttachedQty.toLocaleString('id-ID')} pcs`
+              : 'Tanpa lampiran barang keluar',
+        },
+        {
+          label: 'Jarak Tempuh',
+          value: distanceKm !== undefined ? `${formatKm(distanceKm)} km` : 'Belum dihitung',
+          emphasis: distanceKm !== undefined,
+        },
+      ],
+      items: (newShipment.itemsSummary || []).map((it) => ({
+        skuLabel: it.namaBarang,
+        codeLabel: it.plu ? `PLU ${it.plu}` : undefined,
+        qtyLabel: `${it.qty.toLocaleString('id-ID')} pcs`,
+        extraLabel: 'Ikut kiriman',
+      })),
+      onConfirm: () => {
+        onCreateShipment(newShipment);
+        setLastCreatedShipment(newShipment);
+        setSuccessMsg(
+          `Pengiriman ${resi} (${newShipment.courierName})${
+            distanceKm !== undefined ? ` · ${formatKm(distanceKm)} km` : ''
+          } tersimpan.`
+        );
+        setTransporterName('');
+        setVehicleLabel('');
+        setTaskType('KIRIM_BARANG');
+        setTaskNote('');
+        setSourceStorage('STORAGE_TOKO');
+        setDestinationStorage('STORAGE_EVENT');
+        setTargetBoothId('');
+        setOriginPlace(null);
+        setDestPlace(null);
+        setOriginText('');
+        setDestText('');
+        setMapPickMode(null);
+        setKmStartInput('');
+        setKmEndInput('');
+        setDistanceKmInput('');
+        setFormKmUnlocked(false);
+        setComputedDurationMillis(undefined);
+        setRouteError(null);
+        setFormError(null);
+        setAttachedOutboundIds([]);
+        setShowOutboundPicker(false);
+        setPreviewShipmentId(newShipment.id);
+        onClearDraftOutbound();
+        setReviewPayload(null);
+      },
+    });
   };
 
-  const handleStatusChange = (shipmentId: string, nextStatus: ShipmentStatus) => {
-    onUpdateShipment(shipmentId, (s) => ({
-      ...s,
-      status: nextStatus,
-      progressPercent:
-        nextStatus === 'SELESAI' || nextStatus === 'TIBA_TUJUAN'
-          ? 100
-          : nextStatus === 'DALAM_PERJALANAN'
-          ? 50
-          : 0,
-    }));
-  };
+  const handleAutoAdvanceStatus = useCallback(
+    (shipmentId: string, nextStatus: ShipmentStatus, reason: string) => {
+      const nowIso = new Date().toISOString();
+      applyAutoShipmentUpdate(shipmentId, (s) => {
+        if (s.status === nextStatus) return s;
+        const nextLog: TrackingLog = {
+          id: `log-auto-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+          timestamp: nowIso,
+          status: nextStatus,
+          message: reason,
+        };
+        return {
+          ...s,
+          status: nextStatus,
+          progressPercent: buildStatusProgress(nextStatus),
+          logs: [nextLog, ...(s.logs || [])],
+        };
+      });
+    },
+    [applyAutoShipmentUpdate]
+  );
+
+  const stopLiveGpsTracking = useCallback(() => {
+    if (gpsWatchIdRef.current !== null && navigator.geolocation) {
+      navigator.geolocation.clearWatch(gpsWatchIdRef.current);
+      gpsWatchIdRef.current = null;
+    }
+    if (activeGpsShipmentId) {
+      applyAutoShipmentUpdate(activeGpsShipmentId, (s) => ({
+        ...s,
+        trackingMode: 'IDLE',
+      }));
+    }
+    setActiveGpsShipmentId(null);
+    setGpsMetrics(null);
+  }, [activeGpsShipmentId, applyAutoShipmentUpdate]);
+
+  const startLiveGpsTracking = useCallback(
+    (shipmentId: string) => {
+      setGpsError(null);
+      setGpsNotice(null);
+
+      if (!navigator.geolocation) {
+        setGpsError('Browser tidak mendukung pelacakan GPS otomatis.');
+        return;
+      }
+
+      if (gpsWatchIdRef.current !== null) {
+        navigator.geolocation.clearWatch(gpsWatchIdRef.current);
+        gpsWatchIdRef.current = null;
+      }
+
+      setActiveGpsShipmentId(shipmentId);
+      setOriginPlace(null);
+      setDestPlace(null);
+      setPreviewShipmentId(shipmentId);
+
+      const watchId = navigator.geolocation.watchPosition(
+        (pos) => {
+          const lat = pos.coords.latitude;
+          const lng = pos.coords.longitude;
+          const nowIso = new Date().toISOString();
+          const target = shipmentsRef.current.find((item) => item.id === shipmentId);
+          if (!target) {
+            navigator.geolocation.clearWatch(watchId);
+            gpsWatchIdRef.current = null;
+            setActiveGpsShipmentId(null);
+            return;
+          }
+
+          const distOriginM =
+            target.origin.lat !== 0
+              ? haversineDistanceMeters(lat, lng, target.origin.lat, target.origin.lng)
+              : 0;
+          const distDestM =
+            target.destination.lat !== 0
+              ? haversineDistanceMeters(lat, lng, target.destination.lat, target.destination.lng)
+              : Number.POSITIVE_INFINITY;
+
+          setGpsMetrics({
+            distOriginM,
+            distDestM: Number.isFinite(distDestM) ? distDestM : 0,
+            updatedAt: nowIso,
+          });
+          setGpsError(null);
+
+          let autoNextStatus: ShipmentStatus | null = null;
+          let autoLogMsg = '';
+
+          if (
+            target.destination.lat !== 0 &&
+            distDestM <= GEOFENCE_ARRIVAL_METERS &&
+            (target.status === 'DISIAPKAN' || target.status === 'DALAM_PERJALANAN')
+          ) {
+            autoNextStatus = 'TIBA_TUJUAN';
+            autoLogMsg = `GPS otomatis: kurir tiba di radius tujuan (${formatDistanceMeters(distDestM)})`;
+          } else if (
+            target.origin.lat !== 0 &&
+            distOriginM > GEOFENCE_DEPARTURE_METERS &&
+            target.status === 'DISIAPKAN'
+          ) {
+            autoNextStatus = 'DALAM_PERJALANAN';
+            autoLogMsg = `GPS otomatis: kurir meninggalkan titik asal (${formatDistanceMeters(distOriginM)})`;
+          }
+
+          applyAutoShipmentUpdate(shipmentId, (s) => {
+            const nextStatus = autoNextStatus || s.status;
+            const nextLogs =
+              autoNextStatus && autoNextStatus !== s.status
+                ? [
+                    {
+                      id: `log-gps-${Date.now()}`,
+                      timestamp: nowIso,
+                      status: autoNextStatus,
+                      message: autoLogMsg,
+                    },
+                    ...(s.logs || []),
+                  ]
+                : s.logs || [];
+
+            return {
+              ...s,
+              status: nextStatus,
+              progressPercent: buildStatusProgress(nextStatus),
+              trackingMode: 'LIVE_GPS',
+              currentPosition: { lat, lng },
+              logs: nextLogs,
+            };
+          });
+
+          if (autoNextStatus) {
+            setGpsNotice(
+              `${target.resi}: status otomatis berubah menjadi ${getStatusLabel(autoNextStatus)}.`
+            );
+          }
+        },
+        (err) => {
+          setGpsError(
+            err.code === err.PERMISSION_DENIED
+              ? 'Izin lokasi GPS ditolak browser. Aktifkan izin lokasi untuk status otomatis berbasis GPS.'
+              : 'Sinyal GPS belum terbaca. Pastikan GPS perangkat aktif.'
+          );
+        },
+        { enableHighAccuracy: true, maximumAge: 5000, timeout: 15000 }
+      );
+
+      gpsWatchIdRef.current = watchId;
+    },
+    [applyAutoShipmentUpdate]
+  );
+
+  useEffect(() => {
+    return () => {
+      if (gpsWatchIdRef.current !== null && navigator.geolocation) {
+        navigator.geolocation.clearWatch(gpsWatchIdRef.current);
+      }
+    };
+  }, []);
 
   const startEditKm = (s: CourierShipment) => {
-    const km = getShipmentDistanceKm(s);
-    setEditingKmId(s.id);
-    setEditKmStart(s.kmStart !== undefined ? String(s.kmStart) : '');
-    setEditKmEnd(s.kmEnd !== undefined ? String(s.kmEnd) : '');
-    setEditDistanceKm(km !== undefined ? String(km) : '');
+    const openEditor = () => {
+      verifiedKmEditIdRef.current = s.id;
+      const km = getShipmentDistanceKm(s);
+      setEditingKmId(s.id);
+      setEditKmStart(s.kmStart !== undefined ? String(s.kmStart) : '');
+      setEditKmEnd(s.kmEnd !== undefined ? String(s.kmEnd) : '');
+      setEditDistanceKm(km !== undefined ? String(km) : '');
+    };
+
+    if (onRequestKmPin) {
+      onRequestKmPin(`Ubah jarak kilometer pengiriman ${s.resi}`, openEditor);
+    } else {
+      openEditor();
+    }
   };
 
   const saveEditKm = (shipmentId: string) => {
@@ -721,13 +1192,19 @@ const TransporterWorkspace: React.FC<TransporterPanelProps & { hasMapsKey: boole
       distanceKm = Number((kmEnd - kmStart).toFixed(1));
     }
 
-    onUpdateShipment(shipmentId, (s) => ({
-      ...s,
-      kmStart,
-      kmEnd,
-      distanceKm,
-      distanceMeters: distanceKm !== undefined ? Math.round(distanceKm * 1000) : undefined,
-    }));
+    const pinAlreadyVerified = verifiedKmEditIdRef.current === shipmentId;
+    onUpdateShipment(
+      shipmentId,
+      (s) => ({
+        ...s,
+        kmStart,
+        kmEnd,
+        distanceKm,
+        distanceMeters: distanceKm !== undefined ? Math.round(distanceKm * 1000) : undefined,
+      }),
+      { pinAlreadyVerified }
+    );
+    verifiedKmEditIdRef.current = null;
     setEditingKmId(null);
   };
 
@@ -737,6 +1214,8 @@ const TransporterWorkspace: React.FC<TransporterPanelProps & { hasMapsKey: boole
       'TANGGAL',
       'TRANSPORTER',
       'KENDARAAN',
+      'JENIS TUGAS',
+      'KETERANGAN TUGAS',
       'ASAL',
       'TUJUAN',
       'KM AWAL',
@@ -753,6 +1232,8 @@ const TransporterWorkspace: React.FC<TransporterPanelProps & { hasMapsKey: boole
         new Date(s.createdAt).toLocaleString('id-ID'),
         `"${s.courierName.replace(/"/g, '""')}"`,
         `"${(s.vehicleLabel || '').replace(/"/g, '""')}"`,
+        `"${getTaskTypeMeta(s.taskType).label}"`,
+        `"${(s.taskNote || '').replace(/"/g, '""')}"`,
         `"${s.origin.name.replace(/"/g, '""')}"`,
         `"${s.destination.name.replace(/"/g, '""')}"`,
         s.kmStart ?? '',
@@ -786,9 +1267,39 @@ const TransporterWorkspace: React.FC<TransporterPanelProps & { hasMapsKey: boole
         </div>
 
         {successMsg && (
-          <div className="bg-emerald-50 border border-emerald-200 rounded-lg px-3.5 py-2.5 text-xs text-emerald-800 flex items-start gap-2">
-            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
-            <span>{successMsg}</span>
+          <div className="bg-emerald-50 border border-emerald-200 rounded-lg px-3.5 py-2.5 text-xs text-emerald-800 space-y-2">
+            <div className="flex items-start gap-2 min-w-0">
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+              <span>{successMsg}</span>
+            </div>
+            {lastCreatedShipment && (
+              <div className="flex flex-wrap items-center gap-1.5 pl-6">
+                <button
+                  type="button"
+                  onClick={() => openSuratJalanForShipment(lastCreatedShipment)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-emerald-950 bg-white border border-emerald-300 rounded-md hover:bg-emerald-100/60 whitespace-nowrap"
+                >
+                  <FileText className="w-3.5 h-3.5" />
+                  Surat Jalan
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRouteReportShipment(lastCreatedShipment)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-blue-900 bg-white border border-blue-300 rounded-md hover:bg-blue-50 whitespace-nowrap"
+                >
+                  <MapIcon className="w-3.5 h-3.5" />
+                  Peta / PDF
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setQrLabelShipment(lastCreatedShipment)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-emerald-900 bg-white border border-emerald-300 rounded-md hover:bg-emerald-100/60 whitespace-nowrap"
+                >
+                  <QrCode className="w-3.5 h-3.5" />
+                  QR Resi
+                </button>
+              </div>
+            )}
           </div>
         )}
 
@@ -799,20 +1310,93 @@ const TransporterWorkspace: React.FC<TransporterPanelProps & { hasMapsKey: boole
           </div>
         )}
 
-        {draftOutbound && !draftOutbound.shipmentId && (
-          <div className="bg-slate-50 border border-slate-200 rounded-lg px-3.5 py-2.5 text-xs text-slate-700 flex items-center justify-between gap-2">
-            <span className="truncate">
-              Muatan OUT: <strong className="text-slate-900">{draftOutbound.namaBarang}</strong> (
-              {draftOutbound.qty} pcs)
-            </span>
-            <button
-              type="button"
-              onClick={onClearDraftOutbound}
-              className="text-slate-400 hover:text-slate-700 shrink-0"
-              aria-label="Hapus tautan muatan"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
+        {(selectedOutboundsForShipment.length > 0 || unlinkedOutbounds.length > 0) && (
+          <div className="bg-slate-50 border border-slate-200 rounded-lg px-3.5 py-2.5 text-xs text-slate-700 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-medium text-slate-800">
+                Muatan Surat Jalan:{' '}
+                {selectedOutboundsForShipment.length > 0
+                  ? `${selectedOutboundsForShipment.length} item barang keluar terlampir`
+                  : 'Belum ada item terlampir'}
+              </span>
+              {unlinkedOutbounds.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setShowOutboundPicker((v) => !v)}
+                  className="text-[11px] font-medium text-blue-700 hover:underline whitespace-nowrap"
+                >
+                  {showOutboundPicker
+                    ? 'Selesai Pilih'
+                    : `Pilih Barang Keluar (${unlinkedOutbounds.length})`}
+                </button>
+              )}
+            </div>
+
+            {selectedOutboundsForShipment.length > 0 && !showOutboundPicker && (
+              <div className="space-y-1">
+                {selectedOutboundsForShipment.map((o) => (
+                  <div
+                    key={o.id}
+                    className="flex items-center justify-between gap-2 text-[11px] bg-white border border-slate-200 rounded px-2.5 py-1"
+                  >
+                    <span className="truncate">
+                      <strong className="text-slate-900">{o.namaBarang}</strong> ({o.qty} pcs) ·{' '}
+                      <span className="text-slate-500">{o.recipient}</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAttachedOutboundIds((prev) => prev.filter((id) => id !== o.id));
+                        if (draftOutbound?.id === o.id) onClearDraftOutbound();
+                      }}
+                      className="text-slate-400 hover:text-slate-700 shrink-0"
+                      aria-label={`Lepas ${o.namaBarang}`}
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {showOutboundPicker && unlinkedOutbounds.length > 0 && (
+              <div className="max-h-36 overflow-y-auto space-y-1 pt-1 border-t border-slate-200">
+                {unlinkedOutbounds.map((o) => {
+                  const checked = selectedOutboundsForShipment.some((sel) => sel.id === o.id);
+                  return (
+                    <label
+                      key={o.id}
+                      className="flex items-start gap-2 p-1.5 rounded hover:bg-white cursor-pointer text-[11px]"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => {
+                          if (checked) {
+                            setAttachedOutboundIds((prev) => prev.filter((id) => id !== o.id));
+                            if (draftOutbound?.id === o.id) onClearDraftOutbound();
+                          } else {
+                            setAttachedOutboundIds((prev) => [...prev, o.id]);
+                            if (!destText.trim() && o.recipient) {
+                              setDestText(o.recipient);
+                            }
+                          }
+                        }}
+                        className="mt-0.5 rounded border-slate-300 text-blue-700 focus:ring-blue-600"
+                      />
+                      <span className="min-w-0 flex-1">
+                        <span className="font-medium text-slate-900 block truncate">
+                          {o.namaBarang} ({o.qty} pcs)
+                        </span>
+                        <span className="text-slate-500 font-mono">
+                          {o.referenceNo} · {o.recipient}
+                        </span>
+                      </span>
+                    </label>
+                  );
+                })}
+              </div>
+            )}
           </div>
         )}
 
@@ -845,6 +1429,120 @@ const TransporterWorkspace: React.FC<TransporterPanelProps & { hasMapsKey: boole
               />
             </div>
           </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                Jenis Tugas
+              </label>
+              <select
+                value={taskType}
+                onChange={(e) => {
+                  const nextTask = e.target.value as TransporterTaskType;
+                  setTaskType(nextTask);
+                  if (nextTask === 'ANTAR_ORANG' || nextTask === 'AMBIL_BARANG') {
+                    setDestinationStorage('LAINNYA');
+                  } else if (destinationStorage === 'LAINNYA') {
+                    setDestinationStorage('STORAGE_EVENT');
+                  }
+                }}
+                className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-blue-600"
+              >
+                {TASK_TYPE_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                {taskType === 'ANTAR_ORANG'
+                  ? 'Nama Penumpang / Keperluan'
+                  : 'Keterangan Tugas (Opsional)'}
+              </label>
+              <input
+                type="text"
+                maxLength={240}
+                value={taskNote}
+                onChange={(e) => setTaskNote(e.target.value)}
+                placeholder={getTaskTypeMeta(taskType).notePlaceholder}
+                className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-blue-600"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                Asal Storage Pengirim
+              </label>
+              <select
+                value={sourceStorage}
+                onChange={(e) => {
+                  const nextSrc = e.target.value as 'STORAGE_TOKO' | 'STORAGE_EVENT';
+                  setSourceStorage(nextSrc);
+                  if (nextSrc === 'STORAGE_EVENT') {
+                    setDestinationStorage('STORAGE_BOOTH');
+                    if (!originText.trim()) setOriginText('Storage Event');
+                  }
+                }}
+                className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-blue-600"
+              >
+                <option value="STORAGE_TOKO">Storage Toko (Gudang Pusat)</option>
+                <option value="STORAGE_EVENT">Storage Event</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                Tujuan Storage Penerima
+              </label>
+              <select
+                value={destinationStorage}
+                onChange={(e) =>
+                  setDestinationStorage(e.target.value as ShipmentDestinationType)
+                }
+                className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-blue-600"
+              >
+                <option value="STORAGE_EVENT">
+                  Storage Event (Menunggu PIC Event)
+                </option>
+                <option value="STORAGE_BOOTH">
+                  Storage Booth (Menunggu PIC Booth)
+                </option>
+                <option value="LAINNYA">Tujuan Lainnya</option>
+              </select>
+            </div>
+          </div>
+
+          {destinationStorage === 'STORAGE_BOOTH' && activeBooths.length > 0 && (
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                Pilih Booth Tujuan Spesifik
+              </label>
+              <select
+                value={targetBoothId}
+                onChange={(e) => {
+                  const bId = e.target.value;
+                  setTargetBoothId(bId);
+                  const found = activeBooths.find((b) => b.id === bId);
+                  if (found) {
+                    setDestText(`${found.name}${found.address ? ` (${found.address})` : ''}`);
+                  }
+                }}
+                className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-blue-600"
+              >
+                <option value="">-- Pilih Booth Tujuan --</option>
+                {activeBooths.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.name} ({b.code})
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
 
           {/* Origin & Destination via on-demand Places Text Search (New) or Map Pin Picker */}
           <div>
@@ -962,22 +1660,62 @@ const TransporterWorkspace: React.FC<TransporterPanelProps & { hasMapsKey: boole
             )}
           </div>
 
-          {/* Kilometer Perjalanan (Auto-filled from Maps, editable + optional odometer) */}
+          {/* Kilometer Perjalanan (Auto-filled from Maps, PIN-locked for manual edits) */}
           <div className="pt-2 border-t border-slate-200 space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-medium text-slate-700">Kilometer Perjalanan</span>
-              <span className="text-[11px] text-slate-500 flex items-center gap-1">
-                {isComputingRoute ? (
-                  <>
-                    <Loader2 className="w-3 h-3 animate-spin text-blue-700" />
-                    Menghitung jarak Maps...
-                  </>
-                ) : computedDurationMillis ? (
-                  <>Otomatis via Maps · Est. {formatDuration(computedDurationMillis)}</>
-                ) : (
-                  <>Terisi otomatis dari Maps atau isi manual</>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <span className="text-xs font-medium text-slate-700">Kilometer Perjalanan</span>
+                {isComputingRoute && (
+                  <span className="text-[11px] text-blue-700 inline-flex items-center gap-1">
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                    Maps...
+                  </span>
                 )}
-              </span>
+                {!isComputingRoute && computedDurationMillis && (
+                  <span className="text-[11px] text-slate-500">
+                    · Est. {formatDuration(computedDurationMillis)}
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center gap-1.5">
+                {!formKmUnlocked ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (onRequestKmPin) {
+                        onRequestKmPin(
+                          'Buka kunci edit Jarak KM pada formulir pengiriman baru',
+                          () => setFormKmUnlocked(true)
+                        );
+                      } else {
+                        setFormKmUnlocked(true);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-amber-900 bg-amber-50 border border-amber-300 rounded-md hover:bg-amber-100 transition-colors"
+                  >
+                    <Lock className="w-3 h-3" />
+                    Ubah KM (PIN)
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setFormKmUnlocked(false)}
+                    className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-emerald-800 bg-emerald-50 border border-emerald-300 rounded-md hover:bg-emerald-100 transition-colors"
+                  >
+                    <Unlock className="w-3 h-3" />
+                    Kunci KM
+                  </button>
+                )}
+                {onOpenPinSettings && (
+                  <button
+                    type="button"
+                    onClick={onOpenPinSettings}
+                    className="text-[11px] font-medium text-slate-500 hover:text-slate-900 underline"
+                  >
+                    Atur PIN
+                  </button>
+                )}
+              </div>
             </div>
 
             <div className="grid grid-cols-3 gap-2.5">
@@ -987,10 +1725,18 @@ const TransporterWorkspace: React.FC<TransporterPanelProps & { hasMapsKey: boole
                   type="number"
                   min={0}
                   step="0.1"
+                  readOnly={!formKmUnlocked}
                   value={distanceKmInput}
-                  onChange={(e) => setDistanceKmInput(e.target.value)}
+                  onChange={(e) => {
+                    if (!formKmUnlocked) return;
+                    setDistanceKmInput(e.target.value);
+                  }}
                   placeholder="Otomatis"
-                  className="w-full px-2.5 py-2 text-xs font-mono tabular-nums font-semibold text-blue-800 bg-blue-50/40 border border-blue-200 rounded-lg focus:bg-white focus:outline-none focus:border-blue-600"
+                  className={`w-full px-2.5 py-2 text-xs font-mono tabular-nums font-semibold rounded-lg focus:outline-none ${
+                    formKmUnlocked
+                      ? 'text-blue-800 bg-white border border-blue-400 focus:border-blue-600'
+                      : 'text-slate-700 bg-slate-100 border border-slate-200 cursor-not-allowed'
+                  }`}
                 />
               </div>
               <div>
@@ -999,10 +1745,18 @@ const TransporterWorkspace: React.FC<TransporterPanelProps & { hasMapsKey: boole
                   type="number"
                   min={0}
                   step="0.1"
+                  readOnly={!formKmUnlocked}
                   value={kmStartInput}
-                  onChange={(e) => handleFormKmStartChange(e.target.value)}
+                  onChange={(e) => {
+                    if (!formKmUnlocked) return;
+                    handleFormKmStartChange(e.target.value);
+                  }}
                   placeholder="12450"
-                  className="w-full px-2.5 py-2 text-xs font-mono tabular-nums bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-blue-600"
+                  className={`w-full px-2.5 py-2 text-xs font-mono tabular-nums rounded-lg focus:outline-none ${
+                    formKmUnlocked
+                      ? 'bg-white border border-slate-300 focus:border-blue-600'
+                      : 'text-slate-600 bg-slate-100 border border-slate-200 cursor-not-allowed'
+                  }`}
                 />
               </div>
               <div>
@@ -1011,13 +1765,27 @@ const TransporterWorkspace: React.FC<TransporterPanelProps & { hasMapsKey: boole
                   type="number"
                   min={0}
                   step="0.1"
+                  readOnly={!formKmUnlocked}
                   value={kmEndInput}
-                  onChange={(e) => handleFormKmEndChange(e.target.value)}
+                  onChange={(e) => {
+                    if (!formKmUnlocked) return;
+                    handleFormKmEndChange(e.target.value);
+                  }}
                   placeholder="12475"
-                  className="w-full px-2.5 py-2 text-xs font-mono tabular-nums bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-blue-600"
+                  className={`w-full px-2.5 py-2 text-xs font-mono tabular-nums rounded-lg focus:outline-none ${
+                    formKmUnlocked
+                      ? 'bg-white border border-slate-300 focus:border-blue-600'
+                      : 'text-slate-600 bg-slate-100 border border-slate-200 cursor-not-allowed'
+                  }`}
                 />
               </div>
             </div>
+            {!formKmUnlocked && (
+              <p className="text-[11px] text-slate-500">
+                Jarak KM terisi otomatis dari Google Maps dan terkunci. Klik{' '}
+                <strong>Ubah KM (PIN)</strong> untuk mengubah manual.
+              </p>
+            )}
           </div>
         </div>
 
@@ -1026,7 +1794,7 @@ const TransporterWorkspace: React.FC<TransporterPanelProps & { hasMapsKey: boole
           className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 transition-colors"
         >
           <Truck className="w-4 h-4" />
-          Simpan Pengiriman
+          Tinjau Pengiriman
         </button>
       </form>
 
@@ -1062,14 +1830,24 @@ const TransporterWorkspace: React.FC<TransporterPanelProps & { hasMapsKey: boole
                   Batal
                 </button>
               ) : (
-                originPlace &&
-                destPlace &&
-                distanceKmInput && (
-                  <span className="font-mono tabular-nums font-semibold text-blue-700 whitespace-nowrap">
-                    {formatKm(Number(distanceKmInput))} km
-                    {computedDurationMillis ? ` · ${formatDuration(computedDurationMillis)}` : ''}
-                  </span>
-                )
+                <div className="flex items-center gap-2 shrink-0">
+                  {originPlace && destPlace && distanceKmInput && (
+                    <span className="font-mono tabular-nums font-semibold text-blue-700 whitespace-nowrap">
+                      {formatKm(Number(distanceKmInput))} km
+                      {computedDurationMillis ? ` · ${formatDuration(computedDurationMillis)}` : ''}
+                    </span>
+                  )}
+                  {!originPlace && !destPlace && previewShipment && (
+                    <button
+                      type="button"
+                      onClick={() => setRouteReportShipment(previewShipment)}
+                      className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-blue-700 bg-blue-50 border border-blue-200 rounded hover:bg-blue-100 transition-colors whitespace-nowrap"
+                    >
+                      <MapIcon className="w-3 h-3" />
+                      Ekspor Peta / PDF
+                    </button>
+                  )}
+                </div>
               )}
             </div>
 
@@ -1132,6 +1910,17 @@ const TransporterWorkspace: React.FC<TransporterPanelProps & { hasMapsKey: boole
                     </div>
                   </AdvancedMarker>
                 )}
+
+                {previewShipment?.currentPosition && (
+                  <AdvancedMarker
+                    position={previewShipment.currentPosition}
+                    title={`Posisi GPS Kurir (${previewShipment.resi})`}
+                  >
+                    <div className="px-2 py-0.5 rounded bg-blue-700 text-white text-[11px] font-semibold shadow border border-white whitespace-nowrap">
+                      Kurir (GPS)
+                    </div>
+                  </AdvancedMarker>
+                )}
               </GoogleMap>
             </div>
           </div>
@@ -1152,12 +1941,13 @@ const TransporterWorkspace: React.FC<TransporterPanelProps & { hasMapsKey: boole
               </div>
 
               <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
-                <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
+                <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg">
                   {(
                     [
                       { key: 'ALL', label: 'Semua' },
                       { key: 'DISIAPKAN', label: 'Disiapkan' },
                       { key: 'DALAM_PERJALANAN', label: 'Dikirim' },
+                      { key: 'TIBA_TUJUAN', label: 'Menunggu PIC' },
                       { key: 'SELESAI', label: 'Selesai' },
                     ] as const
                   ).map((tab) => (
@@ -1178,6 +1968,15 @@ const TransporterWorkspace: React.FC<TransporterPanelProps & { hasMapsKey: boole
 
                 <button
                   type="button"
+                  onClick={() => setQrScannerOpen(true)}
+                  className="inline-flex items-center justify-center gap-1.5 min-h-[42px] sm:min-h-[34px] px-4 sm:px-3 py-2 sm:py-1.5 text-xs font-semibold text-white bg-blue-700 rounded-lg hover:bg-blue-800 transition-colors whitespace-nowrap"
+                >
+                  <QrCode className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
+                  Scan QR
+                </button>
+
+                <button
+                  type="button"
                   disabled={filteredShipments.length === 0}
                   onClick={handleExportCsv}
                   className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-50 transition-colors whitespace-nowrap"
@@ -1188,16 +1987,129 @@ const TransporterWorkspace: React.FC<TransporterPanelProps & { hasMapsKey: boole
               </div>
             </div>
 
-            <div className="relative">
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Cari resi, transporter, asal, atau tujuan..."
-                className="w-full pl-8 pr-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:bg-white focus:outline-none focus:border-blue-600"
-              />
+            {/* KM Recap Strip per Jenis Tugas */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              {TASK_TYPE_OPTIONS.map((opt) => {
+                const stat = kmByTaskType[opt.value];
+                const active = taskFilter === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    onClick={() =>
+                      setTaskFilter((prev) => (prev === opt.value ? 'ALL' : opt.value))
+                    }
+                    className={`text-left px-3 py-2 rounded-lg border transition-colors ${
+                      active
+                        ? 'bg-slate-900 text-white border-slate-900'
+                        : 'bg-slate-50/70 text-slate-800 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2 text-[11px]">
+                      <span className={active ? 'text-slate-200 font-medium' : 'text-slate-500 font-medium'}>
+                        {opt.label}
+                      </span>
+                      <span className={`font-mono tabular-nums ${active ? 'text-slate-300' : 'text-slate-400'}`}>
+                        {stat.count}x
+                      </span>
+                    </div>
+                    <div className="mt-0.5 text-sm font-semibold font-mono tabular-nums">
+                      {formatKm(stat.km)} km
+                    </div>
+                  </button>
+                );
+              })}
             </div>
+
+            <div className="flex flex-col sm:flex-row gap-2">
+              <div className="relative flex-1">
+                <Search className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Cari resi, transporter, penumpang, keterangan, asal, atau tujuan..."
+                  className="w-full min-h-[42px] sm:min-h-[34px] pl-9 sm:pl-8 pr-3 py-2 sm:py-1.5 text-sm sm:text-xs bg-slate-50 border border-slate-200 rounded-lg focus:bg-white focus:outline-none focus:border-blue-600"
+                />
+              </div>
+              <select
+                value={taskFilter}
+                onChange={(e) => setTaskFilter(e.target.value as 'ALL' | TransporterTaskType)}
+                className="min-h-[42px] sm:min-h-[34px] px-3 sm:px-2.5 py-2 sm:py-1.5 text-sm sm:text-xs bg-slate-50 border border-slate-200 rounded-lg focus:bg-white focus:outline-none focus:border-blue-600 sm:w-44"
+              >
+                <option value="ALL">Semua Jenis Tugas</option>
+                {TASK_TYPE_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {/* Active Live GPS Geofencing Banner */}
+            {activeGpsShipmentId && (() => {
+              const tracked = shipments.find((item) => item.id === activeGpsShipmentId);
+              if (!tracked) return null;
+              return (
+                <div className="bg-blue-50 border border-blue-200 rounded-lg px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                  <div className="space-y-0.5 min-w-0">
+                    <div className="font-semibold text-blue-950 flex items-center gap-1.5">
+                      <Navigation className="w-3.5 h-3.5 text-blue-700 shrink-0" />
+                      <span>
+                        Lacak GPS Otomatis Aktif · <span className="font-mono">{tracked.resi}</span> (
+                        {getStatusLabel(tracked.status)})
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-blue-800 font-mono tabular-nums">
+                      {gpsMetrics
+                        ? `Dari Asal: ${formatDistanceMeters(gpsMetrics.distOriginM)} · Ke Tujuan: ${formatDistanceMeters(gpsMetrics.distDestM)}`
+                        : 'Membaca posisi GPS perangkat...'}
+                      {' · '}Auto: &gt;150m Asal → Dikirim, ≤150m Tujuan → Tiba
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={stopLiveGpsTracking}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium text-blue-900 bg-white border border-blue-300 rounded-md hover:bg-blue-100 whitespace-nowrap shrink-0 self-start sm:self-auto"
+                  >
+                    <Square className="w-3 h-3" />
+                    Hentikan GPS
+                  </button>
+                </div>
+              );
+            })()}
+
+            {gpsNotice && (
+              <div className="bg-emerald-50 border border-emerald-200 rounded-lg px-3.5 py-2 text-xs text-emerald-900 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5">
+                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                  <span>{gpsNotice}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setGpsNotice(null)}
+                  className="text-emerald-600 hover:text-emerald-900"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+
+            {gpsError && (
+              <div className="bg-amber-50 border border-amber-200 rounded-lg px-3.5 py-2 text-xs text-amber-900 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5">
+                  <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                  <span>{gpsError}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setGpsError(null)}
+                  className="text-amber-700"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
           </div>
 
           {filteredShipments.length === 0 ? (
@@ -1212,7 +2124,11 @@ const TransporterWorkspace: React.FC<TransporterPanelProps & { hasMapsKey: boole
               </p>
             </div>
           ) : (
-            <div className="overflow-x-auto stock-scroll">
+            <>
+              <div className="sm:hidden px-3 py-1.5 text-[11px] text-slate-500 bg-slate-50 border-b border-slate-200">
+                Geser tabel ke kiri/kanan untuk melihat semua kolom
+              </div>
+              <div className="overflow-x-auto touch-auto overscroll-auto stock-scroll">
               <table className="w-full border-collapse text-left text-xs">
                 <thead>
                   <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
@@ -1220,8 +2136,13 @@ const TransporterWorkspace: React.FC<TransporterPanelProps & { hasMapsKey: boole
                     <th className="py-2.5 px-4">Transporter</th>
                     <th className="py-2.5 px-4">Rute</th>
                     <th className="py-2.5 px-4 text-right whitespace-nowrap">Jarak (KM)</th>
-                    <th className="py-2.5 px-4">Status</th>
-                    <th className="py-2.5 px-3 w-10" />
+                    <th
+                      className="py-2.5 px-4 whitespace-nowrap"
+                      title="Status berubah otomatis melalui Scan QR atau Auto GPS dan tidak dapat diubah manual oleh siapa pun"
+                    >
+                      Status (Otomatis)
+                    </th>
+                    <th className="py-2.5 px-3 text-right whitespace-nowrap">Dokumen / Aksi</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200">
@@ -1261,15 +2182,30 @@ const TransporterWorkspace: React.FC<TransporterPanelProps & { hasMapsKey: boole
                               {s.vehicleLabel}
                             </div>
                           )}
+                          <div className="mt-1">
+                            <span
+                              className={`inline-flex items-center px-1.5 py-0.5 text-[10px] font-semibold rounded border ${
+                                getTaskTypeMeta(s.taskType).badgeClass
+                              }`}
+                            >
+                              {getTaskTypeMeta(s.taskType).label}
+                            </span>
+                          </div>
                         </td>
                         <td className="py-3 px-4 align-top">
                           <div className="text-slate-800">
                             {s.origin.name} → {s.destination.name}
                           </div>
-                          <div className="flex items-center gap-2 mt-0.5">
+                          {s.taskNote && (
+                            <div className="text-[11px] text-slate-600 mt-0.5">{s.taskNote}</div>
+                          )}
+                          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 mt-0.5">
                             {s.itemsSummary.length > 0 && (
                               <span className="text-[11px] text-slate-500">
                                 {s.itemsSummary[0].namaBarang} ({s.itemsSummary[0].qty} pcs)
+                                {s.itemsSummary.length > 1
+                                  ? ` +${s.itemsSummary.length - 1} lainnya`
+                                  : ''}
                               </span>
                             )}
                             {hasMapsKey && hasCoords && (
@@ -1285,7 +2221,55 @@ const TransporterWorkspace: React.FC<TransporterPanelProps & { hasMapsKey: boole
                                 Lihat Rute
                               </button>
                             )}
+                            {hasCoords && s.status !== 'SELESAI' && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  activeGpsShipmentId === s.id
+                                    ? stopLiveGpsTracking()
+                                    : startLiveGpsTracking(s.id)
+                                }
+                                className={`inline-flex items-center gap-1 text-[11px] font-medium whitespace-nowrap ${
+                                  activeGpsShipmentId === s.id
+                                    ? 'text-red-600 hover:underline'
+                                    : 'text-emerald-700 hover:underline'
+                                }`}
+                              >
+                                <Navigation className="w-3 h-3" />
+                                {activeGpsShipmentId === s.id ? 'Stop GPS' : 'Auto GPS'}
+                              </button>
+                            )}
+                            {s.logs && s.logs.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedLogId((prev) => (prev === s.id ? null : s.id))
+                                }
+                                className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 hover:text-slate-900 whitespace-nowrap"
+                              >
+                                <Clock className="w-3 h-3" />
+                                Log ({s.logs.length})
+                              </button>
+                            )}
                           </div>
+                          {expandedLogId === s.id && s.logs && s.logs.length > 0 && (
+                            <div className="mt-2 p-2.5 bg-slate-50 border border-slate-200 rounded-lg space-y-1">
+                              {s.logs.map((log) => (
+                                <div
+                                  key={log.id}
+                                  className="flex items-start justify-between gap-2 text-[11px]"
+                                >
+                                  <span className="text-slate-700">{log.message}</span>
+                                  <span className="font-mono tabular-nums text-slate-400 whitespace-nowrap shrink-0">
+                                    {new Date(log.timestamp).toLocaleTimeString('id-ID', {
+                                      hour: '2-digit',
+                                      minute: '2-digit',
+                                    })}
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
+                          )}
                         </td>
                         <td className="py-3 px-4 align-top text-right whitespace-nowrap">
                           {isEditingKm ? (
@@ -1336,7 +2320,10 @@ const TransporterWorkspace: React.FC<TransporterPanelProps & { hasMapsKey: boole
                               <div className="flex items-center justify-end gap-1.5">
                                 <button
                                   type="button"
-                                  onClick={() => setEditingKmId(null)}
+                                  onClick={() => {
+                                    verifiedKmEditIdRef.current = null;
+                                    setEditingKmId(null);
+                                  }}
                                   className="text-[11px] text-slate-500 hover:text-slate-800"
                                 >
                                   Batal
@@ -1354,12 +2341,12 @@ const TransporterWorkspace: React.FC<TransporterPanelProps & { hasMapsKey: boole
                             <button
                               type="button"
                               onClick={() => startEditKm(s)}
-                              title="Klik untuk ubah kilometer perjalanan"
+                              title="Klik untuk ubah kilometer perjalanan (memerlukan verifikasi PIN)"
                               className="group inline-flex flex-col items-end text-right hover:text-blue-700 transition-colors"
                             >
                               <span className="inline-flex items-center gap-1 font-mono tabular-nums font-semibold text-slate-900 group-hover:text-blue-700">
                                 {km !== undefined ? `${formatKm(km)} km` : 'Isi KM'}
-                                <Pencil className="w-3 h-3 text-slate-400 group-hover:text-blue-700" />
+                                <Lock className="w-3 h-3 text-amber-600 group-hover:text-blue-700" />
                               </span>
                               {(s.kmStart !== undefined || s.kmEnd !== undefined) && (
                                 <span className="text-[11px] font-mono tabular-nums text-slate-500 mt-0.5">
@@ -1371,34 +2358,145 @@ const TransporterWorkspace: React.FC<TransporterPanelProps & { hasMapsKey: boole
                           )}
                         </td>
                         <td className="py-3 px-4 align-top whitespace-nowrap">
-                          <select
-                            value={s.status}
-                            onChange={(e) =>
-                              handleStatusChange(s.id, e.target.value as ShipmentStatus)
-                            }
-                            aria-label={`Ubah status ${s.resi}`}
-                            className={`px-2 py-1 text-xs font-medium bg-white border border-slate-200 rounded-md focus:outline-none focus:border-blue-600 ${currentStatus.colorClass}`}
-                          >
-                            {STATUS_OPTIONS.map((opt) => (
-                              <option key={opt.value} value={opt.value} className="text-slate-900">
-                                {opt.label}
-                              </option>
-                            ))}
-                          </select>
+                          <div className={`text-xs font-semibold ${currentStatus.colorClass}`}>
+                            {currentStatus.label}
+                          </div>
+                          {s.status === 'SELESAI' && s.eventReceipt ? (
+                            <div className="text-[11px] text-emerald-700 mt-0.5">
+                              Diterima: {s.eventReceipt.receivedByName} (+
+                              {s.eventReceipt.totalReceivedQty} pcs)
+                            </div>
+                          ) : s.status === 'TIBA_TUJUAN' && !canConfirmEventReceipt ? (
+                            <div className="text-[11px] text-amber-700 mt-0.5">
+                              Menunggu PIC Storage Event
+                            </div>
+                          ) : (
+                            <div className="text-[10px] text-slate-400 mt-0.5 font-mono">
+                              {s.status === 'SELESAI'
+                                ? 'Tuntas diterima'
+                                : activeGpsShipmentId === s.id
+                                ? 'Auto GPS aktif'
+                                : s.destinationStorage === 'STORAGE_BOOTH'
+                                ? `${s.sourceStorage === 'STORAGE_EVENT' ? 'Event → ' : 'Toko → '}${
+                                    (s.targetBoothId &&
+                                      booths.find((b) => b.id === s.targetBoothId)?.name) ||
+                                    s.targetBoothName ||
+                                    'Booth'
+                                  }`
+                                : 'Tujuan: Storage Event'}
+                            </div>
+                          )}
+
+                          {/* Quick workflow actions */}
+                          <div className="mt-1.5 flex flex-wrap items-center gap-1">
+                            {s.status === 'DISIAPKAN' && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleAutoAdvanceStatus(
+                                    s.id,
+                                    'DALAM_PERJALANAN',
+                                    'Pengiriman dimulai oleh transporter'
+                                  )
+                                }
+                                className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium text-blue-800 bg-blue-50 border border-blue-200 rounded hover:bg-blue-100"
+                              >
+                                <Play className="w-2.5 h-2.5" />
+                                Mulai Kirim
+                              </button>
+                            )}
+                            {s.status === 'DALAM_PERJALANAN' && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleAutoAdvanceStatus(
+                                    s.id,
+                                    'TIBA_TUJUAN',
+                                    `Barang terkirim di tujuan · Menunggu diterima ${
+                                      s.destinationStorage === 'STORAGE_BOOTH'
+                                        ? 'PIC Storage Booth'
+                                        : 'PIC Storage Event'
+                                    }`
+                                  )
+                                }
+                                className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium text-amber-900 bg-amber-50 border border-amber-300 rounded hover:bg-amber-100"
+                              >
+                                <Flag className="w-2.5 h-2.5" />
+                                Tandai Terkirim
+                              </button>
+                            )}
+                            {canConfirmEventReceipt &&
+                              onConfirmEventReceipt &&
+                              s.status !== 'SELESAI' &&
+                              s.destinationStorage !== 'STORAGE_BOOTH' && (
+                                <button
+                                  type="button"
+                                  onClick={() => setReceiptTargetShipment(s)}
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold text-white bg-emerald-700 rounded hover:bg-emerald-800"
+                                >
+                                  <PackageCheck className="w-3 h-3" />
+                                  Terima PIC
+                                </button>
+                              )}
+                            {canConfirmBoothReceipt &&
+                              onConfirmBoothReceipt &&
+                              s.status !== 'SELESAI' &&
+                              s.destinationStorage === 'STORAGE_BOOTH' && (
+                                <button
+                                  type="button"
+                                  onClick={() => setReceiptTargetShipment(s)}
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold text-white bg-emerald-700 rounded hover:bg-emerald-800"
+                                >
+                                  <PackageCheck className="w-3 h-3" />
+                                  Terima Booth
+                                </button>
+                              )}
+                          </div>
                         </td>
-                        <td className="py-3 px-3 align-top text-right">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (previewShipmentId === s.id) setPreviewShipmentId(null);
-                              onDeleteShipment(s.id);
-                            }}
-                            title="Hapus data pengiriman"
-                            aria-label={`Hapus ${s.resi}`}
-                            className="text-slate-400 hover:text-red-600 p-1 transition-colors"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                        <td className="py-3 px-3 align-top text-right whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => setRouteReportShipment(s)}
+                              title={`Cetak / Simpan PDF & Gambar Peta Rute ${s.resi}`}
+                              aria-label={`Peta dan PDF Rute ${s.resi}`}
+                              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-blue-700 bg-blue-50/70 border border-blue-200 rounded hover:bg-blue-100 hover:text-blue-900 transition-colors"
+                            >
+                              <MapIcon className="w-3 h-3" />
+                              Peta / PDF
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => openSuratJalanForShipment(s)}
+                              title={`Buka & cetak Surat Jalan ${s.resi}`}
+                              aria-label={`Surat Jalan ${s.resi}`}
+                              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-slate-700 bg-white border border-slate-200 rounded hover:bg-slate-100 hover:text-slate-900 transition-colors"
+                            >
+                              <FileText className="w-3 h-3" />
+                              SJ
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setQrLabelShipment(s)}
+                              title={`Tampilkan QR Code ${s.resi}`}
+                              aria-label={`QR Code ${s.resi}`}
+                              className="text-slate-500 hover:text-blue-700 p-1 transition-colors"
+                            >
+                              <QrCode className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (previewShipmentId === s.id) setPreviewShipmentId(null);
+                                onDeleteShipment(s.id);
+                              }}
+                              title="Hapus data pengiriman"
+                              aria-label={`Hapus ${s.resi}`}
+                              className="text-slate-400 hover:text-red-600 p-1 transition-colors"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     );
@@ -1406,9 +2504,78 @@ const TransporterWorkspace: React.FC<TransporterPanelProps & { hasMapsKey: boole
                 </tbody>
               </table>
             </div>
+            </>
           )}
         </div>
       </div>
+
+      {/* QR Code Scanner Modal */}
+      <ShipmentQrScannerModal
+        isOpen={qrScannerOpen}
+        shipments={shipments}
+        canConfirmEventReceipt={canConfirmEventReceipt}
+        canConfirmBoothReceipt={canConfirmBoothReceipt}
+        onClose={() => setQrScannerOpen(false)}
+        onAutoAdvanceStatus={handleAutoAdvanceStatus}
+        onOpenConfirmEventReceipt={
+          (canConfirmEventReceipt && onConfirmEventReceipt) ||
+          (canConfirmBoothReceipt && onConfirmBoothReceipt)
+            ? (sh) => setReceiptTargetShipment(sh)
+            : undefined
+        }
+        onOpenSuratJalan={openSuratJalanForShipment}
+        onPreviewRoute={
+          hasMapsKey
+            ? (shipmentId) => {
+                setOriginPlace(null);
+                setDestPlace(null);
+                setPreviewShipmentId(shipmentId);
+              }
+            : undefined
+        }
+      />
+
+      {/* QR Code Resi Label Modal */}
+      <ShipmentQrLabelModal
+        shipment={qrLabelShipment}
+        onClose={() => setQrLabelShipment(null)}
+      />
+
+      {/* Surat Jalan Preview & Print Modal */}
+      <SuratJalanModal data={suratJalanDoc} onClose={() => setSuratJalanDoc(null)} />
+
+      {/* Google Maps Journey Route PDF & Image Export Modal */}
+      <RouteReportModal
+        shipment={routeReportShipment}
+        eventName={eventName}
+        hasMapsKey={hasMapsKey}
+        onClose={() => setRouteReportShipment(null)}
+      />
+
+      {/* PIC Storage Event / Booth Physical Receipt Verification Modal */}
+      <StorageEventReceiptModal
+        shipment={receiptTargetShipment}
+        catalogItems={catalogItems}
+        defaultPicName={defaultPicName}
+        onConfirm={(sh, payload) => {
+          if (sh.destinationStorage === 'STORAGE_BOOTH' && onConfirmBoothReceipt) {
+            const resolvedBoothId = sh.targetBoothId || activeBooths[0]?.id || booths[0]?.id || '';
+            onConfirmBoothReceipt(sh, resolvedBoothId, payload);
+            setSuccessMsg(
+              `Penerimaan Booth ${sh.resi} dikonfirmasi oleh ${payload.receivedByName} — stok Booth bertambah.`
+            );
+          } else {
+            onConfirmEventReceipt?.(sh, payload);
+            setSuccessMsg(
+              `Penerimaan ${sh.resi} dikonfirmasi oleh ${payload.receivedByName} — status kini Selesai dan stok Storage Event bertambah.`
+            );
+          }
+          setReceiptTargetShipment(null);
+        }}
+        onClose={() => setReceiptTargetShipment(null)}
+      />
+
+      <InputReviewModal review={reviewPayload} onClose={() => setReviewPayload(null)} />
     </div>
   );
 };

@@ -1,0 +1,1117 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated company staff profile with role-based access control and booth scoping.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 200
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "role": {
+          "type": "string",
+          "enum": [
+            "SUPER_ADMIN",
+            "ADMIN_GUDANG_TOKO",
+            "STAFF_GUDANG_EVENT",
+            "SUPERVISOR_EVENT",
+            "STAFF_BOOTH",
+            "TRANSPORTER",
+            "PENDING"
+          ]
+        },
+        "assignedBoothIds": {
+          "type": "array",
+          "description": "List of booth location IDs assigned to STAFF_BOOTH (max 20)."
+        },
+        "isActive": {
+          "type": "boolean"
+        },
+        "orgScope": {
+          "type": "string",
+          "enum": ["kartustok-internal"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "email",
+        "displayName",
+        "role",
+        "assignedBoothIds",
+        "isActive",
+        "orgScope",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "EventRecord": {
+      "title": "EventRecord",
+      "description": "Multi-event record with auto code, period, dedicated event warehouse, assigned staff, and lifecycle status.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "code": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 32
+        },
+        "name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 140
+        },
+        "location": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 200
+        },
+        "startDate": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 32
+        },
+        "endDate": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 32
+        },
+        "eventWarehouseId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "eventWarehouseName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "status": {
+          "type": "string",
+          "enum": ["DRAFT", "TERJADWAL", "AKTIF", "SELESAI", "DIARSIPKAN"]
+        },
+        "assignedStaffUids": {
+          "type": "array",
+          "description": "Bounded list (max 30) of UIDs assigned to this event."
+        },
+        "assignedStaffNames": {
+          "type": "array",
+          "description": "Bounded list (max 30) of display names assigned to this event."
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "closingSummary": {
+          "type": "object",
+          "description": "Optional summary snapshot written when the event is formally closed and approved."
+        },
+        "orgScope": {
+          "type": "string",
+          "enum": ["kartustok-internal"]
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "code",
+        "name",
+        "location",
+        "startDate",
+        "endDate",
+        "eventWarehouseId",
+        "eventWarehouseName",
+        "status",
+        "assignedStaffUids",
+        "assignedStaffNames",
+        "notes",
+        "orgScope",
+        "createdByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SequenceCounter": {
+      "title": "SequenceCounter",
+      "description": "Strictly monotonic atomic counter guaranteeing unique never-reused TRF receipt numbers and EVT event codes.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "prefix": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 32
+        },
+        "seq": {
+          "type": "number"
+        },
+        "orgScope": {
+          "type": "string",
+          "enum": ["kartustok-internal"]
+        },
+        "updatedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "prefix", "seq", "orgScope", "updatedByUid", "updatedAt"]
+    },
+    "EventClosingRecord": {
+      "title": "EventClosingRecord",
+      "description": "Structured Closing Event workflow tracking Booth stock opname, leftover returns, discrepancy checks, supervisor approval, and final report.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "eventId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "eventCode": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 32
+        },
+        "eventName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 140
+        },
+        "status": {
+          "type": "string",
+          "enum": ["OPEN", "OPNAME_DONE", "RETURN_IN_PROGRESS", "PENDING_APPROVAL", "CLOSED"]
+        },
+        "opnameEntries": {
+          "type": "array",
+          "description": "Bounded list (max 200) of Booth/Event stock opname rows."
+        },
+        "returnTransferIds": {
+          "type": "array",
+          "description": "Bounded list (max 50) of linked return transfer receipt IDs."
+        },
+        "supervisorNotes": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "approvedByUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "approvedByName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "approvedAt": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "orgScope": {
+          "type": "string",
+          "enum": ["kartustok-internal"]
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "eventId",
+        "eventCode",
+        "eventName",
+        "status",
+        "opnameEntries",
+        "returnTransferIds",
+        "supervisorNotes",
+        "approvedByUid",
+        "approvedByName",
+        "approvedAt",
+        "orgScope",
+        "createdByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "WarehouseLocation": {
+      "title": "WarehouseLocation",
+      "description": "Physical warehouse or event-scoped Booth location (Gudang Toko, Gudang Event per Event, Booth A/B/C per Event).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "code": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "type": {
+          "type": "string",
+          "enum": ["TOKO", "EVENT", "BOOTH"]
+        },
+        "address": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "eventId": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "eventName": {
+          "type": "string",
+          "maxLength": 140
+        },
+        "isActive": {
+          "type": "boolean"
+        },
+        "hasOwnEventStorage": {
+          "type": "boolean",
+          "description": "True if this Booth has a dedicated Storage Event PIC; false if covered by shared/unscoped Storage Event."
+        },
+        "orgScope": {
+          "type": "string",
+          "enum": ["kartustok-internal"]
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "code",
+        "name",
+        "type",
+        "address",
+        "isActive",
+        "orgScope",
+        "createdByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MasterProduct": {
+      "title": "MasterProduct",
+      "description": "Single master SKU catalog shared across Gudang Toko, all Gudang Event, and all Booths.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "barcode": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "plu": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "namaBarang": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "unit": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "isActive": {
+          "type": "boolean"
+        },
+        "orgScope": {
+          "type": "string",
+          "enum": ["kartustok-internal"]
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "barcode",
+        "plu",
+        "namaBarang",
+        "unit",
+        "isActive",
+        "orgScope",
+        "createdByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "InventoryBalance": {
+      "title": "InventoryBalance",
+      "description": "Per-location SKU balance separating physicalQty and inTransitQty with optional eventId isolation.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "locationId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "locationType": {
+          "type": "string",
+          "enum": ["TOKO", "EVENT", "BOOTH"]
+        },
+        "eventId": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "eventName": {
+          "type": "string",
+          "maxLength": 140
+        },
+        "productId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "plu": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "barcode": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "namaBarang": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "physicalQty": {
+          "type": "number"
+        },
+        "inTransitQty": {
+          "type": "number"
+        },
+        "orgScope": {
+          "type": "string",
+          "enum": ["kartustok-internal"]
+        },
+        "updatedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "locationId",
+        "locationType",
+        "productId",
+        "plu",
+        "barcode",
+        "namaBarang",
+        "physicalQty",
+        "inTransitQty",
+        "orgScope",
+        "updatedByUid",
+        "updatedAt"
+      ]
+    },
+    "TransferDocument": {
+      "title": "TransferDocument",
+      "description": "Atomic inter-warehouse QR delivery receipt (Toko->Event, Event->Booth, Booth->Event return, Event->Toko return) with unique sequential docNumber, QR reference ID, receiving, discrepancy approval, and BAST proof.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "docNumber": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 64
+        },
+        "qrPayload": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "eventId": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "eventCode": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "eventName": {
+          "type": "string",
+          "maxLength": 140
+        },
+        "flowType": {
+          "type": "string",
+          "enum": ["TOKO_TO_EVENT", "TOKO_TO_BOOTH", "EVENT_TO_BOOTH", "BOOTH_TO_EVENT", "EVENT_TO_TOKO"]
+        },
+        "fromLocationId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fromLocationName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "toLocationId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "toLocationName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "transferDate": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 32
+        },
+        "senderUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "senderName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "receiverUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "receiverName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "DRAFT",
+            "PENDING_DISPATCH",
+            "IN_TRANSIT",
+            "PARTIAL_RECEIVED",
+            "NEEDS_INSPECTION",
+            "RECEIVED_WITH_DISCREPANCY",
+            "COMPLETED",
+            "CANCELLED"
+          ]
+        },
+        "items": {
+          "type": "array",
+          "description": "Bounded list (1..50) of transferred SKU line items."
+        },
+        "totalSentQty": {
+          "type": "number"
+        },
+        "totalReceivedQty": {
+          "type": "number"
+        },
+        "totalInTransitQty": {
+          "type": "number"
+        },
+        "totalDiscrepancyQty": {
+          "type": "number"
+        },
+        "isSpecialCorrection": {
+          "type": "boolean"
+        },
+        "dispatchProof": {
+          "type": "object",
+          "description": "Dispatch metadata (surat jalan, notes, courier, timestamp)."
+        },
+        "receiptProof": {
+          "type": "object",
+          "description": "Receipt & delivery confirmation metadata (BAST no, receiver, condition, notes, timestamp)."
+        },
+        "discrepancyResolution": {
+          "type": "object",
+          "description": "Supervisor resolution record for shortage/overage/damage discrepancies."
+        },
+        "cancelInfo": {
+          "type": "object",
+          "description": "Authorized cancellation record with reason."
+        },
+        "orgScope": {
+          "type": "string",
+          "enum": ["kartustok-internal"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "docNumber",
+        "flowType",
+        "fromLocationId",
+        "fromLocationName",
+        "toLocationId",
+        "toLocationName",
+        "transferDate",
+        "senderUid",
+        "senderName",
+        "receiverUid",
+        "receiverName",
+        "status",
+        "items",
+        "totalSentQty",
+        "totalReceivedQty",
+        "totalInTransitQty",
+        "totalDiscrepancyQty",
+        "dispatchProof",
+        "orgScope",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable stock movement, event lifecycle, QR receipt, and authorization audit trail.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "actionType": {
+          "type": "string",
+          "enum": [
+            "STOCK_IN",
+            "STOCK_OUT",
+            "STOCK_ADJUSTMENT",
+            "TRANSFER_DISPATCH",
+            "TRANSFER_RECEIVE",
+            "DISCREPANCY_RESOLVE",
+            "TRANSFER_CANCEL",
+            "BOOTH_CHANGE",
+            "ROLE_CHANGE",
+            "EVENT_CHANGE",
+            "EVENT_CLOSING",
+            "RESI_DRAFT",
+            "RETURN_DISPATCH",
+            "RETURN_RECEIVE",
+            "POST_CLOSE_CORRECTION"
+          ]
+        },
+        "eventId": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "eventName": {
+          "type": "string",
+          "maxLength": 140
+        },
+        "locationId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "locationName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "productId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "productName": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "referenceDocNumber": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "deltaPhysical": {
+          "type": "number"
+        },
+        "deltaInTransit": {
+          "type": "number"
+        },
+        "afterPhysical": {
+          "type": "number"
+        },
+        "afterInTransit": {
+          "type": "number"
+        },
+        "actorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "actorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "actorRole": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 400
+        },
+        "orgScope": {
+          "type": "string",
+          "enum": ["kartustok-internal"]
+        },
+        "timestamp": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "actionType",
+        "locationId",
+        "locationName",
+        "productId",
+        "productName",
+        "referenceDocNumber",
+        "deltaPhysical",
+        "deltaInTransit",
+        "afterPhysical",
+        "afterInTransit",
+        "actorUid",
+        "actorName",
+        "actorRole",
+        "reason",
+        "orgScope",
+        "timestamp"
+      ]
+    },
+    "CourierShipment": {
+      "title": "CourierShipment",
+      "description": "Real-time Transporter delivery journey with GPS/QR tracking and mandatory PIC Storage Event receipt confirmation.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "resi": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 64
+        },
+        "courierName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "courierPhone": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "vehicleLabel": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "status": {
+          "type": "string",
+          "enum": ["DISIAPKAN", "DALAM_PERJALANAN", "TIBA_TUJUAN", "SELESAI"]
+        },
+        "taskType": {
+          "type": "string",
+          "enum": ["KIRIM_BARANG", "AMBIL_BARANG", "ANTAR_ORANG"],
+          "description": "Operational task classification for accurate KM recap (delivery, pickup, or passenger trip)."
+        },
+        "taskNote": {
+          "type": "string",
+          "maxLength": 240,
+          "description": "Optional note describing pickup items, passenger name, or errand purpose."
+        },
+        "destinationStorage": {
+          "type": "string",
+          "enum": ["STORAGE_EVENT", "STORAGE_BOOTH", "LAINNYA"]
+        },
+        "outboundIds": {
+          "type": "array",
+          "description": "Bounded list (max 50) of linked outbound record IDs."
+        },
+        "itemsSummary": {
+          "type": "array",
+          "description": "Bounded list (max 50) of shipment SKU items."
+        },
+        "origin": {
+          "type": "object",
+          "description": "Origin PlacePoint with name, address, lat, lng."
+        },
+        "destination": {
+          "type": "object",
+          "description": "Destination PlacePoint with name, address, lat, lng."
+        },
+        "kmStart": { "type": "number" },
+        "kmEnd": { "type": "number" },
+        "distanceKm": { "type": "number" },
+        "distanceMeters": { "type": "number" },
+        "durationMillis": { "type": "number" },
+        "currentPosition": {
+          "type": "object",
+          "description": "Optional live GPS coordinates { lat, lng }."
+        },
+        "progressPercent": { "type": "number" },
+        "trackingMode": {
+          "type": "string",
+          "enum": ["IDLE", "SIMULATION", "LIVE_GPS"]
+        },
+        "logs": {
+          "type": "array",
+          "description": "Bounded list (max 50) of timestamped tracking logs."
+        },
+        "eventReceipt": {
+          "type": "object",
+          "description": "Confirmation record signed by PIC Storage Event upon receiving goods."
+        },
+        "eventStockCredited": {
+          "type": "boolean"
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "orgScope": {
+          "type": "string",
+          "enum": ["kartustok-internal"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "resi",
+        "courierName",
+        "courierPhone",
+        "vehicleLabel",
+        "status",
+        "destinationStorage",
+        "outboundIds",
+        "itemsSummary",
+        "origin",
+        "destination",
+        "progressPercent",
+        "trackingMode",
+        "logs",
+        "eventStockCredited",
+        "createdByUid",
+        "orgScope",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "RoleSettings": {
+      "title": "RoleSettings",
+      "description": "Shared customizable role display names, descriptions, and per-menu permission checklists managed by Admin.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "roles": {
+          "type": "object",
+          "description": "Map keyed by UserRole enum containing custom label, description, and menu permissions."
+        },
+        "whitewashMeta": {
+          "type": "object",
+          "description": "Optional metadata of the latest Event Whitewash executed by Admin so Desktop and Mobile devices clear cached localStorage and old transfers in sync."
+        },
+        "boothSkuConfig": {
+          "type": "object",
+          "description": "Per-booth SKU allowlists and brand auto-filter keywords managed by Admin and synced across all devices."
+        },
+        "orgScope": {
+          "type": "string",
+          "enum": ["kartustok-internal"]
+        },
+        "updatedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "roles", "orgScope", "updatedByUid", "createdAt", "updatedAt"]
+    },
+    "WorkspaceSettings": {
+      "title": "WorkspaceSettings",
+      "description": "Shared event dates, feature toggles, and sidebar navigation order synced across all devices.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "dateConfig": { "type": "object", "description": "Active event name, start/end dates, and column slot arrays." },
+        "featureSettings": { "type": "object", "description": "Global feature toggles controlled by Super Admin / Supervisor." },
+        "navOrder": { "type": "array", "description": "Ordered tab keys (max 20)." },
+        "orgScope": { "type": "string", "enum": ["kartustok-internal"] },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "dateConfig", "featureSettings", "orgScope", "updatedByUid", "createdAt", "updatedAt"]
+    },
+    "StockRecord": {
+      "title": "StockRecord",
+      "description": "Single SKU live stock card row synced in real-time across all team devices.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "no": { "type": "number" },
+        "barcode": { "type": "string", "maxLength": 80 },
+        "plu": { "type": "string", "maxLength": 80 },
+        "namaBarang": { "type": "string", "maxLength": 240 },
+        "alokasiDcAwal": { "type": "number" },
+        "alokasiDcTambahan": { "type": "object" },
+        "alokasiIbt": { "type": "object" },
+        "out": { "type": "object" },
+        "sales": { "type": "number" },
+        "fisik": { "type": "number" },
+        "fisikByDate": { "type": "object" },
+        "fisikAkhir": { "type": "number" },
+        "soh": { "type": "number" },
+        "itemUpdatedAt": { "type": "string", "maxLength": 40 },
+        "version": { "type": "number" },
+        "updatedByName": { "type": "string", "maxLength": 120 },
+        "orgScope": { "type": "string", "enum": ["kartustok-internal"] },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "no", "barcode", "plu", "namaBarang", "alokasiDcAwal", "alokasiDcTambahan", "alokasiIbt", "out", "itemUpdatedAt", "orgScope", "updatedByUid", "createdAt", "updatedAt"]
+    },
+    "OpsRecord": {
+      "title": "OpsRecord",
+      "description": "Unified operational record for outbound, sales, jastiper keep, daily/final/event/booth opnames, and booth receipts.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "recordType": {
+          "type": "string",
+          "enum": ["OUTBOUND", "SALE", "JASTIPER_KEEP", "DAILY_OPNAME", "FINAL_OPNAME", "EVENT_OPNAME", "BOOTH_OPNAME", "BOOTH_RECEIPT"]
+        },
+        "boothId": { "type": "string", "maxLength": 64 },
+        "recordDate": { "type": "string", "maxLength": 40 },
+        "payload": { "type": "object", "description": "Full typed record map persisted natively in Firestore." },
+        "clientCreatedAt": { "type": "string", "maxLength": 40 },
+        "orgScope": { "type": "string", "enum": ["kartustok-internal"] },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "recordType", "payload", "clientCreatedAt", "orgScope", "createdByUid", "updatedByUid", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{uid}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "User profiles and RBAC role assignments (PII isolated to owner or SUPER_ADMIN)."
+    },
+    "/events/{eventId}": {
+      "schema": { "$ref": "#/entities/EventRecord" },
+      "description": "Multi-event definitions with dedicated event warehouse and lifecycle state."
+    },
+    "/counters/{counterId}": {
+      "schema": { "$ref": "#/entities/SequenceCounter" },
+      "description": "Strictly monotonic counters ensuring unique sequential receipt and event numbers."
+    },
+    "/eventClosings/{closingId}": {
+      "schema": { "$ref": "#/entities/EventClosingRecord" },
+      "description": "Event closing workflows (opname, returns, discrepancy review, supervisor sign-off)."
+    },
+    "/locations/{locationId}": {
+      "schema": { "$ref": "#/entities/WarehouseLocation" },
+      "description": "Warehouses (Gudang Toko, per-event Gudang Event) and event-scoped dynamic Booths."
+    },
+    "/products/{productId}": {
+      "schema": { "$ref": "#/entities/MasterProduct" },
+      "description": "Single master product catalog shared across all locations and events."
+    },
+    "/inventoryBalances/{balanceId}": {
+      "schema": { "$ref": "#/entities/InventoryBalance" },
+      "description": "Per-location SKU balances separating physicalQty and inTransitQty with event isolation."
+    },
+    "/transfers/{transferId}": {
+      "schema": { "$ref": "#/entities/TransferDocument" },
+      "description": "QR-enabled delivery receipts and inter-warehouse transfers (forward & return)."
+    },
+    "/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Append-only immutable audit trail for every inventory, receipt, event, and RBAC change."
+    },
+    "/courierShipments/{shipmentId}": {
+      "schema": { "$ref": "#/entities/CourierShipment" },
+      "description": "Transporter journeys synced in real-time between Storage Toko, Transporter mobile devices, and PIC Storage Event."
+    },
+    "/roleSettings/{settingId}": {
+      "schema": { "$ref": "#/entities/RoleSettings" },
+      "description": "Admin-managed role names and menu checklist permissions synced across all team devices."
+    },
+    "/workspaceSettings/{settingId}": {
+      "schema": { "$ref": "#/entities/WorkspaceSettings" },
+      "description": "Shared event dates, feature toggles, and menu order synced across all devices."
+    },
+    "/stockRecords/{recordId}": {
+      "schema": { "$ref": "#/entities/StockRecord" },
+      "description": "Live Dashboard / Kartu Stok SKU rows synced in real-time across all team devices."
+    },
+    "/opsRecords/{recordId}": {
+      "schema": { "$ref": "#/entities/OpsRecord" },
+      "description": "Real-time ledger for Outbound, Sales, Jastiper, Opnames, and Booth Receipts with booth-scoped RBAC."
+    }
+  }
+}

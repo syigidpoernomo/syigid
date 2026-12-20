@@ -13,6 +13,9 @@ import {
   Calendar,
   Info,
   X,
+  Lock,
+  ChevronLeft,
+  ChevronRight,
 } from 'lucide-react';
 import type {
   AiAuditReport,
@@ -25,9 +28,12 @@ import {
   exportStockToExcel,
   formatIsoToSlot,
   generateEventDateSlots,
+  getEffectiveFisikDates,
+  getLatestFisikInfo,
   parseSlotToIso,
   parseUploadedSpreadsheetFile,
 } from '../utils/stockEngine';
+import { InputReviewModal, type ReviewPayload } from './InputReviewModal';
 
 interface StockCardTableProps {
   items: StockItem[];
@@ -39,15 +45,25 @@ interface StockCardTableProps {
   onImportData: (items: StockItem[], dateConfig: DateColumnsConfig) => void;
   onResetToTemplate: () => Promise<void>;
   onApplyEventSchedule: (payload: { eventName: string; startIso: string; endIso: string }) => void;
-  onAddDateColumn: (group: 'dcTambahanDates' | 'ibtDates' | 'outDates' | 'all', label: string) => void;
+  onAddDateColumn: (
+    group: 'dcTambahanDates' | 'ibtDates' | 'outDates' | 'fisikDates' | 'all',
+    label: string
+  ) => void;
   onRenameDateColumn: (
-    group: 'dcAwalDate' | 'dcTambahanDates' | 'ibtDates' | 'outDates',
+    group: 'dcAwalDate' | 'dcTambahanDates' | 'ibtDates' | 'outDates' | 'fisikDates',
     oldDate: string,
     newDate: string
   ) => void;
-  onRemoveDateColumn: (group: 'dcTambahanDates' | 'ibtDates' | 'outDates', dateToRemove: string) => void;
+  onRemoveDateColumn: (
+    group: 'dcTambahanDates' | 'ibtDates' | 'outDates' | 'fisikDates',
+    dateToRemove: string
+  ) => void;
   onOpenAiInput: () => void;
   onQuickOutbound: (itemId: string) => void;
+  isEditLocked?: boolean;
+  sohEnabled?: boolean;
+  finalStockEnabled?: boolean;
+  onRequestUnlock?: (actionLabel?: string) => void;
 }
 
 type FilterMode = 'all' | 'variance' | 'low_stock';
@@ -67,9 +83,25 @@ export const StockCardTable: React.FC<StockCardTableProps> = ({
   onRemoveDateColumn,
   onOpenAiInput,
   onQuickOutbound,
+  isEditLocked = false,
+  sohEnabled = false,
+  finalStockEnabled = false,
+  onRequestUnlock,
 }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const tableScrollRef = useRef<HTMLDivElement>(null);
   const todayIso = new Date().toISOString().slice(0, 10);
+
+  const scrollTableBy = (deltaX: number) => {
+    tableScrollRef.current?.scrollBy({ left: deltaX, behavior: 'smooth' });
+  };
+
+  const scrollTableToRatio = (ratio: number) => {
+    const el = tableScrollRef.current;
+    if (!el) return;
+    const maxLeft = Math.max(0, el.scrollWidth - el.clientWidth);
+    el.scrollTo({ left: Math.round(maxLeft * ratio), behavior: 'smooth' });
+  };
   const [search, setSearch] = useState('');
   const [filterMode, setFilterMode] = useState<FilterMode>('all');
   const [viewMode, setViewMode] = useState<'full' | 'compact'>('full');
@@ -88,13 +120,15 @@ export const StockCardTable: React.FC<StockCardTableProps> = ({
       todayIso
   );
   const [newDateGroup, setNewDateGroup] = useState<
-    'all' | 'dcTambahanDates' | 'ibtDates' | 'outDates'
+    'all' | 'dcTambahanDates' | 'ibtDates' | 'outDates' | 'fisikDates'
   >('all');
   const [newDateIso, setNewDateIso] = useState(todayIso);
   const [editingDateHeader, setEditingDateHeader] = useState<{
-    group: 'dcAwalDate' | 'dcTambahanDates' | 'ibtDates' | 'outDates';
+    group: 'dcAwalDate' | 'dcTambahanDates' | 'ibtDates' | 'outDates' | 'fisikDates';
     oldDate: string;
   } | null>(null);
+
+  const fisikDates = useMemo(() => getEffectiveFisikDates(dateConfig), [dateConfig]);
 
   // Add single SKU modal state (ringkas 4 kolom: Barcode, PLU, Nama Barang, QTY)
   const [showAddSku, setShowAddSku] = useState(false);
@@ -104,11 +138,12 @@ export const StockCardTable: React.FC<StockCardTableProps> = ({
   const [isAuditing, setIsAuditing] = useState(false);
   const [auditReport, setAuditReport] = useState<AiAuditReport | null>(null);
   const [auditError, setAuditError] = useState<string | null>(null);
+  const [reviewPayload, setReviewPayload] = useState<ReviewPayload | null>(null);
 
   const filteredItems = useMemo(() => {
     const q = search.trim().toLowerCase();
     return computedItems.filter((item) => {
-      if (filterMode === 'variance' && item.selisih === 0) return false;
+      if (sohEnabled && filterMode === 'variance' && item.selisih === 0) return false;
       if (filterMode === 'low_stock' && item.sisa > 5) return false;
       if (!q) return true;
       return (
@@ -117,7 +152,7 @@ export const StockCardTable: React.FC<StockCardTableProps> = ({
         item.plu.toLowerCase().includes(q)
       );
     });
-  }, [computedItems, search, filterMode]);
+  }, [computedItems, search, filterMode, sohEnabled]);
 
   const totals = useMemo(() => {
     return computedItems.reduce(
@@ -179,15 +214,44 @@ export const StockCardTable: React.FC<StockCardTableProps> = ({
 
   const handleCreateSkuSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!skuForm.namaBarang.trim()) return;
-    onAddManualItem({
-      barcode: skuForm.barcode.trim(),
-      plu: skuForm.plu.trim(),
-      namaBarang: skuForm.namaBarang.trim().toUpperCase(),
-      alokasiDcAwal: Math.max(0, Math.round(Number(skuForm.qty) || 0)),
+    const nama = skuForm.namaBarang.trim().toUpperCase();
+    if (!nama) return;
+    const barcode = skuForm.barcode.trim();
+    const plu = skuForm.plu.trim();
+    const qty = Math.max(0, Math.round(Number(skuForm.qty) || 0));
+
+    setReviewPayload({
+      title: 'Tambah Barang Baru Dashboard',
+      question: 'Apakah sudah benar?',
+      subtitle: 'Barang baru ini akan ditambahkan langsung ke tabel Dashboard.',
+      confirmTone: 'slate',
+      confirmLabel: 'Ya, Sudah Benar & Simpan',
+      metadata: [
+        { label: 'Nama Barang', value: nama, emphasis: true },
+        { label: 'Alokasi DC Awal', value: `${qty.toLocaleString('id-ID')} pcs`, emphasis: true },
+        { label: 'Barcode', value: barcode || '—' },
+        { label: 'PLU', value: plu || '—' },
+      ],
+      items: [
+        {
+          skuLabel: nama,
+          codeLabel: [barcode, plu].filter(Boolean).join(' · ') || undefined,
+          qtyLabel: `${qty.toLocaleString('id-ID')} pcs`,
+          extraLabel: 'SKU Baru Dashboard',
+        },
+      ],
+      onConfirm: () => {
+        onAddManualItem({
+          barcode,
+          plu,
+          namaBarang: nama,
+          alokasiDcAwal: qty,
+        });
+        setSkuForm({ barcode: '', plu: '', namaBarang: '', qty: 0 });
+        setShowAddSku(false);
+        setReviewPayload(null);
+      },
     });
-    setSkuForm({ barcode: '', plu: '', namaBarang: '', qty: 0 });
-    setShowAddSku(false);
   };
 
   const previewEventDays = useMemo(
@@ -211,24 +275,63 @@ export const StockCardTable: React.FC<StockCardTableProps> = ({
   const handleApplyEventSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!eventStartIso || !eventEndIso) return;
-    onApplyEventSchedule({
-      eventName: eventNameInput.trim(),
-      startIso: eventStartIso,
-      endIso: eventEndIso,
-    });
     const days = generateEventDateSlots(eventStartIso, eventEndIso);
-    setImportSuccess(
-      `Tanggal event diperbarui${eventNameInput.trim() ? ` (${eventNameInput.trim()})` : ''}: ${days[0]} – ${days[days.length - 1]} (${days.length} hari).`
-    );
-    setShowDateForm(false);
+    const cleanEventName = eventNameInput.trim();
+
+    setReviewPayload({
+      title: 'Peninjauan Jadwal Tanggal Event',
+      question: 'Apakah sudah benar?',
+      subtitle: 'Kolom tanggal di seluruh tabel Dashboard akan disesuaikan dengan rentang tanggal event ini.',
+      confirmTone: 'slate',
+      confirmLabel: 'Ya, Sudah Benar & Terapkan',
+      metadata: [
+        { label: 'Nama Event', value: cleanEventName || 'Event Aktif', emphasis: true },
+        { label: 'Rentang Tanggal', value: `${eventStartIso} s/d ${eventEndIso}`, emphasis: true },
+        { label: 'Jumlah Hari', value: `${days.length} hari (${days[0]} – ${days[days.length - 1]})` },
+      ],
+      onConfirm: () => {
+        onApplyEventSchedule({
+          eventName: cleanEventName,
+          startIso: eventStartIso,
+          endIso: eventEndIso,
+        });
+        setImportSuccess(
+          `Tanggal event diperbarui${cleanEventName ? ` (${cleanEventName})` : ''}: ${days[0]} – ${days[days.length - 1]} (${days.length} hari).`
+        );
+        setShowDateForm(false);
+        setReviewPayload(null);
+      },
+    });
   };
 
   const handleDateSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!newDateIso) return;
     const formatted = formatIsoToSlot(newDateIso);
-    onAddDateColumn(newDateGroup, formatted);
-    setImportSuccess(`Tanggal ${formatted} ditambahkan ke kolom Kartu Stok.`);
+    const groupLabels: Record<typeof newDateGroup, string> = {
+      all: 'Semua Grup (DC+, IBT, OUT, FISIK)',
+      dcTambahanDates: 'ALOKASI DC TAMBAHAN',
+      ibtDates: 'ALOKASI IBT',
+      outDates: 'OUT (Barang Keluar)',
+      fisikDates: 'FISIK (Stok Fisik)',
+    };
+
+    setReviewPayload({
+      title: 'Tambah Kolom Tanggal Dashboard',
+      question: 'Apakah sudah benar?',
+      subtitle: 'Tanggal baru akan ditambahkan sebagai kolom pada grup tabel terpilih.',
+      confirmTone: 'slate',
+      confirmLabel: 'Ya, Sudah Benar & Tambah',
+      metadata: [
+        { label: 'Tanggal Baru', value: `${formatted} (${newDateIso})`, emphasis: true },
+        { label: 'Grup Kolom', value: groupLabels[newDateGroup] },
+      ],
+      onConfirm: () => {
+        onAddDateColumn(newDateGroup, formatted);
+        setImportSuccess(`Tanggal ${formatted} ditambahkan ke kolom Dashboard.`);
+        setReviewPayload(null);
+      },
+    });
   };
 
   const activeRangeLabel = useMemo(() => {
@@ -240,7 +343,7 @@ export const StockCardTable: React.FC<StockCardTableProps> = ({
 
   const updateCellNumber = (
     id: string,
-    field: 'alokasiDcAwal' | 'sales' | 'fisik' | 'soh',
+    field: 'alokasiDcAwal' | 'sales' | 'fisik' | 'fisikAkhir' | 'soh',
     rawValue: string
   ) => {
     const trimmed = rawValue.trim();
@@ -275,6 +378,30 @@ export const StockCardTable: React.FC<StockCardTableProps> = ({
     });
   };
 
+  const updateFisikDateCell = (id: string, dateKey: string, rawValue: string) => {
+    const trimmed = rawValue.trim();
+    onUpdateItem(id, (item) => {
+      const nextFisikByDate = { ...(item.fisikByDate || {}) };
+      if (trimmed === '') {
+        delete nextFisikByDate[dateKey];
+      } else {
+        nextFisikByDate[dateKey] = Math.max(0, Math.round(Number(trimmed) || 0));
+      }
+      const nextCandidate: StockItem = {
+        ...item,
+        fisikByDate: nextFisikByDate,
+        fisik: null,
+      };
+      const { value: latestVal } = getLatestFisikInfo(nextCandidate, dateConfig);
+      return {
+        ...item,
+        fisikByDate: nextFisikByDate,
+        fisik: latestVal,
+        updatedAt: new Date().toISOString(),
+      };
+    });
+  };
+
   return (
     <div className="space-y-5">
       {/* KPI Summary Strip - clean single-level structural row */}
@@ -285,7 +412,7 @@ export const StockCardTable: React.FC<StockCardTableProps> = ({
             {totals.skuCount}
           </div>
           <div className="mt-1 text-xs text-slate-500">
-            Format Template Kartu Stock
+            Format Dashboard Stok
           </div>
         </div>
         <div className="bg-white border border-slate-200 rounded-xl px-5 py-4">
@@ -313,19 +440,32 @@ export const StockCardTable: React.FC<StockCardTableProps> = ({
           </div>
         </div>
         <div className="bg-white border border-slate-200 rounded-xl px-5 py-4">
-          <div className="text-xs font-medium text-slate-500">SKU Dengan Selisih</div>
-          <div
-            className={`mt-1.5 text-2xl font-semibold font-mono tabular-nums ${
-              totals.varianceCount > 0 ? 'text-red-600' : 'text-emerald-700'
-            }`}
-          >
-            {totals.varianceCount}
+          <div className="text-xs font-medium text-slate-500">
+            {sohEnabled ? 'SKU Dengan Selisih' : 'SOH & Selisih'}
           </div>
-          <div className="mt-1 text-xs text-slate-500">
-            {totals.varianceCount > 0
-              ? 'Perlu pengecekan Fisik vs SOH'
-              : 'Fisik sesuai dengan SOH'}
-          </div>
+          {sohEnabled ? (
+            <>
+              <div
+                className={`mt-1.5 text-2xl font-semibold font-mono tabular-nums ${
+                  totals.varianceCount > 0 ? 'text-red-600' : 'text-emerald-700'
+                }`}
+              >
+                {totals.varianceCount}
+              </div>
+              <div className="mt-1 text-xs text-slate-500">
+                {totals.varianceCount > 0
+                  ? 'Perlu pengecekan Fisik vs SOH'
+                  : 'Fisik sesuai dengan SOH'}
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="mt-1.5 text-xl font-semibold text-slate-400">Nonaktif</div>
+              <div className="mt-1 text-xs text-slate-500">
+                Aktifkan di Pengaturan Event setelah event berakhir
+              </div>
+            </>
+          )}
         </div>
       </div>
 
@@ -435,17 +575,22 @@ export const StockCardTable: React.FC<StockCardTableProps> = ({
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="Cari barcode, PLU, atau barang..."
-                className="w-full pl-9 pr-3 py-1.5 text-sm bg-slate-50 border border-slate-200 rounded-lg focus:bg-white focus:outline-none focus:border-blue-600"
+                className="w-full min-h-[44px] sm:min-h-[36px] pl-9 pr-3 py-2 sm:py-1.5 text-sm bg-slate-50 border border-slate-200 rounded-lg focus:bg-white focus:outline-none focus:border-blue-600"
               />
             </div>
 
             <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
               {(
-                [
-                  ['all', 'Semua'],
-                  ['variance', 'Ada Selisih'],
-                  ['low_stock', 'Stok ≤ 5'],
-                ] as const
+                (sohEnabled
+                  ? [
+                      ['all', 'Semua'],
+                      ['variance', 'Ada Selisih'],
+                      ['low_stock', 'Stok ≤ 5'],
+                    ]
+                  : [
+                      ['all', 'Semua'],
+                      ['low_stock', 'Stok ≤ 5'],
+                    ]) as ReadonlyArray<readonly [FilterMode, string]>
               ).map(([key, label]) => (
                 <button
                   key={key}
@@ -490,6 +635,17 @@ export const StockCardTable: React.FC<StockCardTableProps> = ({
 
           {/* Right: File & AI Tools */}
           <div className="flex flex-wrap items-center gap-2">
+            {isEditLocked && onRequestUnlock && (
+              <button
+                type="button"
+                onClick={() => onRequestUnlock('Buka kunci PIN untuk mengubah atau menghapus data Dashboard')}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-amber-900 bg-amber-50 border border-amber-300 rounded-lg hover:bg-amber-100 transition-colors whitespace-nowrap shrink-0"
+                title="Klik untuk memasukkan PIN agar bisa mengubah/menghapus data"
+              >
+                <Lock className="w-3.5 h-3.5 text-amber-700" />
+                Terkunci PIN · Buka
+              </button>
+            )}
             <input
               ref={fileInputRef}
               type="file"
@@ -651,7 +807,7 @@ export const StockCardTable: React.FC<StockCardTableProps> = ({
                   disabled={previewEventDays.length === 0}
                   className="w-full px-3 py-1.5 bg-slate-900 text-white font-medium rounded-lg hover:bg-slate-800 disabled:opacity-50 transition-colors whitespace-nowrap"
                 >
-                  Terapkan ({previewEventDays.length} Hari)
+                  Tinjau ({previewEventDays.length} Hari)
                 </button>
               </div>
             </form>
@@ -666,15 +822,21 @@ export const StockCardTable: React.FC<StockCardTableProps> = ({
                 value={newDateGroup}
                 onChange={(e) =>
                   setNewDateGroup(
-                    e.target.value as 'all' | 'dcTambahanDates' | 'ibtDates' | 'outDates'
+                    e.target.value as
+                      | 'all'
+                      | 'dcTambahanDates'
+                      | 'ibtDates'
+                      | 'outDates'
+                      | 'fisikDates'
                   )
                 }
                 className="px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg"
               >
-                <option value="all">Semua Grup (DC+, IBT, OUT)</option>
+                <option value="all">Semua Grup (DC+, IBT, OUT, FISIK)</option>
                 <option value="dcTambahanDates">ALOKASI DC TAMBAHAN</option>
                 <option value="ibtDates">ALOKASI IBT</option>
                 <option value="outDates">OUT (Barang Keluar)</option>
+                <option value="fisikDates">FISIK (Stok Fisik)</option>
               </select>
               <input
                 type="date"
@@ -687,7 +849,7 @@ export const StockCardTable: React.FC<StockCardTableProps> = ({
                 type="submit"
                 className="px-3 py-1.5 bg-white text-slate-800 border border-slate-300 font-medium rounded-lg hover:bg-slate-100 whitespace-nowrap"
               >
-                Tambah Tanggal
+                Tinjau Tanggal
               </button>
               <button
                 type="button"
@@ -706,12 +868,12 @@ export const StockCardTable: React.FC<StockCardTableProps> = ({
             <Info className="w-8 h-8 text-slate-300 mx-auto" />
             <div className="text-sm font-medium text-slate-800">
               {items.length === 0
-                ? 'Belum ada data barang di kartu stok'
+                ? 'Belum ada data barang di Dashboard'
                 : 'Tidak ada SKU yang cocok dengan pencarian atau filter Anda'}
             </div>
             <p className="text-xs text-slate-500 max-w-md mx-auto">
-              Unggah file Excel atau CSV melalui menu Input File CSV/Excel untuk mengisi dan
-              mengelola data kartu stok Anda dengan cepat.
+              Unggah file Excel atau CSV melalui menu Barang Masuk untuk mengisi dan mengelola data
+              Dashboard Anda dengan cepat.
             </p>
             <div className="pt-2 flex items-center justify-center gap-2">
               <button
@@ -719,7 +881,7 @@ export const StockCardTable: React.FC<StockCardTableProps> = ({
                 onClick={onOpenAiInput}
                 className="px-4 py-2 text-xs font-medium text-white bg-blue-700 rounded-lg hover:bg-blue-800 transition-colors"
               >
-                Buka Input File CSV/Excel
+                Buka Barang Masuk
               </button>
               {items.length > 0 && (
                 <button
@@ -736,23 +898,95 @@ export const StockCardTable: React.FC<StockCardTableProps> = ({
             </div>
           </div>
         ) : (
-          <div className="overflow-x-auto stock-scroll">
-            <table className="w-full border-collapse text-left">
-              <thead>
-                {/* Group Header Row matching TEMPLATE_KARTU_STOCK */}
-                <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold text-slate-600">
-                  <th
-                    rowSpan={viewMode === 'full' ? 2 : 1}
-                    className="py-2.5 px-3 border-r border-slate-200 sticky left-0 z-20 bg-slate-50 w-10 text-center"
-                  >
-                    No
-                  </th>
-                  <th
-                    rowSpan={viewMode === 'full' ? 2 : 1}
-                    className="py-2.5 px-3 border-r border-slate-200 sticky left-10 z-20 bg-slate-50 min-w-[132px]"
-                  >
-                    Barcode
-                  </th>
+          <>
+            {/* Compact horizontal scroll navigation bar so users can jump between column groups without scrolling to the bottom */}
+            <div className="px-4 py-2 bg-slate-50/80 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[11px] font-medium text-slate-500 mr-1">Lompat kolom:</span>
+                <button
+                  type="button"
+                  onClick={() => scrollTableToRatio(0)}
+                  className="px-2 py-1 text-[11px] font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-100 transition-colors whitespace-nowrap"
+                >
+                  Awal
+                </button>
+                {viewMode === 'full' && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => scrollTableToRatio(0.28)}
+                      className="px-2 py-1 text-[11px] font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-100 transition-colors whitespace-nowrap"
+                    >
+                      DC &amp; IBT
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => scrollTableToRatio(0.62)}
+                      className="px-2 py-1 text-[11px] font-medium text-amber-900 bg-amber-50/70 border border-amber-200 rounded-md hover:bg-amber-100/70 transition-colors whitespace-nowrap"
+                    >
+                      OUT &amp; Sisa
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  onClick={() => scrollTableToRatio(1)}
+                  className="px-2 py-1 text-[11px] font-medium text-indigo-900 bg-indigo-50/70 border border-indigo-200 rounded-md hover:bg-indigo-100/70 transition-colors whitespace-nowrap"
+                >
+                  Fisik &amp; SOH
+                </button>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <span className="text-[11px] font-mono text-slate-500 hidden sm:inline mr-1">
+                  {filteredItems.length} baris
+                </span>
+                <button
+                  type="button"
+                  onClick={() => scrollTableBy(-360)}
+                  title="Geser kolom ke kiri"
+                  aria-label="Geser kolom ke kiri"
+                  className="inline-flex items-center gap-0.5 min-h-[36px] sm:min-h-0 px-2.5 sm:px-2 py-1 text-[11px] font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-100 transition-colors"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                  Kiri
+                </button>
+                <button
+                  type="button"
+                  onClick={() => scrollTableBy(360)}
+                  title="Geser kolom ke kanan"
+                  aria-label="Geser kolom ke kanan"
+                  className="inline-flex items-center gap-0.5 min-h-[36px] sm:min-h-0 px-2.5 sm:px-2 py-1 text-[11px] font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-100 transition-colors"
+                >
+                  Kanan
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+
+            <div className="sm:hidden px-3 py-1.5 text-[11px] text-slate-500 bg-slate-50/80 border-b border-slate-200">
+              Geser ke kiri/kanan atau atas/bawah dengan satu jari
+            </div>
+
+            <div
+              ref={tableScrollRef}
+              className="overflow-x-auto touch-auto overscroll-auto stock-scroll"
+            >
+              <table className="w-full border-collapse text-left">
+                <thead className="sticky top-0 z-30 bg-slate-50 shadow-[0_1px_0_0_rgba(226,232,240,1)]">
+                  {/* Group Header Row matching TEMPLATE_KARTU_STOCK */}
+                  <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold text-slate-600">
+                    <th
+                      rowSpan={viewMode === 'full' ? 2 : 1}
+                      className="py-2.5 px-3 border-r border-slate-200 sticky left-0 z-40 bg-slate-50 w-11 min-w-[44px] text-center"
+                    >
+                      No
+                    </th>
+                    <th
+                      rowSpan={viewMode === 'full' ? 2 : 1}
+                      className="py-2.5 px-3 border-r border-slate-200 sticky left-[44px] z-40 bg-slate-50 min-w-[132px] shadow-[2px_0_4px_-2px_rgba(15,23,42,0.12)]"
+                    >
+                      Barcode
+                    </th>
                   <th
                     rowSpan={viewMode === 'full' ? 2 : 1}
                     className="py-2.5 px-3 border-r border-slate-200 min-w-[84px]"
@@ -820,6 +1054,7 @@ export const StockCardTable: React.FC<StockCardTableProps> = ({
                   <th
                     rowSpan={viewMode === 'full' ? 2 : 1}
                     className="py-2.5 px-3 border-r border-slate-200 text-right bg-emerald-50/60 text-emerald-900 min-w-[72px]"
+                    title="Total Stock tersedia (Total Item − Total Out)"
                   >
                     Sisa
                   </th>
@@ -829,21 +1064,59 @@ export const StockCardTable: React.FC<StockCardTableProps> = ({
                   >
                     Sales
                   </th>
+                  {viewMode === 'full' ? (
+                    <th
+                      colSpan={fisikDates.length}
+                      className="py-2 px-2.5 border-r border-slate-200 text-center bg-sky-50/70 text-sky-900"
+                    >
+                      Fisik (Per Tanggal)
+                    </th>
+                  ) : (
+                    <th
+                      className="py-2.5 px-3 border-r border-slate-200 text-right min-w-[82px]"
+                      title="Hasil cek fisik terbaru dari kolom Fisik per tanggal"
+                    >
+                      Fisik
+                    </th>
+                  )}
                   <th
                     rowSpan={viewMode === 'full' ? 2 : 1}
-                    className="py-2.5 px-3 border-r border-slate-200 text-right min-w-[72px]"
+                    className={`py-2.5 px-3 border-r border-slate-200 text-right min-w-[86px] whitespace-nowrap ${
+                      !finalStockEnabled
+                        ? 'text-slate-400'
+                        : 'bg-sky-100/60 text-sky-950'
+                    }`}
+                    title={
+                      !finalStockEnabled
+                        ? 'Fisik Akhir dinonaktifkan hingga event berakhir'
+                        : 'Fisik Akhir (diisi dari menu Stok Akhir atau input langsung)'
+                    }
                   >
-                    Fisik
+                    Fisik Akhir
                   </th>
                   <th
                     rowSpan={viewMode === 'full' ? 2 : 1}
-                    className="py-2.5 px-3 border-r border-slate-200 text-right min-w-[72px]"
+                    className={`py-2.5 px-3 border-r border-slate-200 text-right min-w-[76px] ${
+                      !sohEnabled ? 'text-slate-400' : 'bg-indigo-50/50 text-indigo-900'
+                    }`}
+                    title={
+                      !sohEnabled
+                        ? 'SOH dinonaktifkan hingga event berakhir'
+                        : 'SOH otomatis = Total Item (Alokasi Awal + DC Tambahan + IBT) − Sales'
+                    }
                   >
                     SOH
                   </th>
                   <th
                     rowSpan={viewMode === 'full' ? 2 : 1}
-                    className="py-2.5 px-3 border-r border-slate-200 text-right min-w-[84px]"
+                    className={`py-2.5 px-3 border-r border-slate-200 text-right min-w-[84px] ${
+                      !sohEnabled ? 'text-slate-400' : ''
+                    }`}
+                    title={
+                      !sohEnabled
+                        ? 'Selisih dinonaktifkan hingga event berakhir'
+                        : 'Selisih = Fisik Akhir − SOH'
+                    }
                   >
                     Selisih
                   </th>
@@ -1038,6 +1311,57 @@ export const StockCardTable: React.FC<StockCardTableProps> = ({
                         )}
                       </th>
                     ))}
+                    {fisikDates.map((d) => (
+                      <th
+                        key={`fisik-${d}`}
+                        className="py-1 px-1.5 border-r border-slate-200 text-right font-medium bg-sky-50/40 min-w-[76px] group/date"
+                      >
+                        {editingDateHeader?.group === 'fisikDates' &&
+                        editingDateHeader.oldDate === d ? (
+                          <input
+                            type="date"
+                            autoFocus
+                            defaultValue={parseSlotToIso(d) || todayIso}
+                            onChange={(e) => {
+                              if (e.target.value) {
+                                onRenameDateColumn(
+                                  'fisikDates',
+                                  d,
+                                  formatIsoToSlot(e.target.value)
+                                );
+                              }
+                              setEditingDateHeader(null);
+                            }}
+                            onBlur={() => setEditingDateHeader(null)}
+                            className="w-28 px-1 py-0.5 text-[11px] bg-white border border-blue-500 rounded font-mono text-slate-800"
+                          />
+                        ) : (
+                          <div className="flex items-center justify-end gap-0.5">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setEditingDateHeader({ group: 'fisikDates', oldDate: d })
+                              }
+                              title="Klik untuk ubah tanggal Fisik via kalender"
+                              className="px-1 py-0.5 rounded hover:bg-sky-100/80 hover:text-sky-900 transition-colors"
+                            >
+                              {d}
+                            </button>
+                            {fisikDates.length > 1 && (
+                              <button
+                                type="button"
+                                onClick={() => onRemoveDateColumn('fisikDates', d)}
+                                title={`Hapus tanggal Fisik ${d}`}
+                                aria-label={`Hapus kolom tanggal Fisik ${d}`}
+                                className="opacity-0 group-hover/date:opacity-100 text-slate-400 hover:text-red-600 p-0.5 transition-opacity"
+                              >
+                                <X className="w-3 h-3" />
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </th>
+                    ))}
                   </tr>
                 )}
               </thead>
@@ -1048,10 +1372,10 @@ export const StockCardTable: React.FC<StockCardTableProps> = ({
                     key={item.id}
                     className="hover:bg-slate-50/90 transition-colors group"
                   >
-                    <td className="py-2 px-3 border-r border-slate-200 sticky left-0 z-10 bg-white group-hover:bg-slate-50 text-center font-mono tabular-nums text-slate-500">
+                    <td className="py-2 px-3 border-r border-slate-200 sticky left-0 z-10 bg-white group-hover:bg-slate-50 w-11 min-w-[44px] text-center font-mono tabular-nums text-slate-500">
                       {item.no}
                     </td>
-                    <td className="py-2 px-3 border-r border-slate-200 sticky left-10 z-10 bg-white group-hover:bg-slate-50 font-mono tabular-nums text-slate-700">
+                    <td className="py-2 px-3 border-r border-slate-200 sticky left-[44px] z-10 bg-white group-hover:bg-slate-50 min-w-[132px] font-mono tabular-nums text-slate-700 shadow-[2px_0_4px_-2px_rgba(15,23,42,0.12)]">
                       {item.barcode || '—'}
                     </td>
                     <td className="py-2 px-3 border-r border-slate-200 font-mono tabular-nums text-slate-700">
@@ -1070,12 +1394,18 @@ export const StockCardTable: React.FC<StockCardTableProps> = ({
                           <input
                             type="number"
                             min={0}
+                            readOnly={isEditLocked}
                             value={item.alokasiDcAwal || ''}
+                            onClick={() => {
+                              if (isEditLocked) onRequestUnlock?.(`Ubah DC Awal "${item.namaBarang}"`);
+                            }}
                             onChange={(e) =>
                               updateCellNumber(item.id, 'alokasiDcAwal', e.target.value)
                             }
                             aria-label={`DC Awal ${item.namaBarang}`}
-                            className="w-full h-9 px-2 text-right font-mono tabular-nums bg-transparent focus:bg-blue-50/60 focus:outline-none text-slate-900"
+                            className={`w-full h-9 px-2 text-right font-mono tabular-nums bg-transparent focus:bg-blue-50/60 focus:outline-none text-slate-900 ${
+                              isEditLocked ? 'cursor-pointer' : ''
+                            }`}
                           />
                         </td>
 
@@ -1085,12 +1415,19 @@ export const StockCardTable: React.FC<StockCardTableProps> = ({
                             <input
                               type="number"
                               min={0}
+                              readOnly={isEditLocked}
                               value={item.alokasiDcTambahan[d] || ''}
+                              onClick={() => {
+                                if (isEditLocked)
+                                  onRequestUnlock?.(`Ubah DC Tambahan ${d} "${item.namaBarang}"`);
+                              }}
                               onChange={(e) =>
                                 updateDateCellNumber(item.id, 'alokasiDcTambahan', d, e.target.value)
                               }
                               aria-label={`DC Tambahan ${d} ${item.namaBarang}`}
-                              className="w-full h-9 px-2 text-right font-mono tabular-nums bg-transparent focus:bg-blue-50/60 focus:outline-none text-slate-800"
+                              className={`w-full h-9 px-2 text-right font-mono tabular-nums bg-transparent focus:bg-blue-50/60 focus:outline-none text-slate-800 ${
+                                isEditLocked ? 'cursor-pointer' : ''
+                              }`}
                             />
                           </td>
                         ))}
@@ -1106,12 +1443,19 @@ export const StockCardTable: React.FC<StockCardTableProps> = ({
                             <input
                               type="number"
                               min={0}
+                              readOnly={isEditLocked}
                               value={item.alokasiIbt[d] || ''}
+                              onClick={() => {
+                                if (isEditLocked)
+                                  onRequestUnlock?.(`Ubah IBT ${d} "${item.namaBarang}"`);
+                              }}
                               onChange={(e) =>
                                 updateDateCellNumber(item.id, 'alokasiIbt', d, e.target.value)
                               }
                               aria-label={`IBT ${d} ${item.namaBarang}`}
-                              className="w-full h-9 px-2 text-right font-mono tabular-nums bg-transparent focus:bg-blue-50/60 focus:outline-none text-slate-800"
+                              className={`w-full h-9 px-2 text-right font-mono tabular-nums bg-transparent focus:bg-blue-50/60 focus:outline-none text-slate-800 ${
+                                isEditLocked ? 'cursor-pointer' : ''
+                              }`}
                             />
                           </td>
                         ))}
@@ -1135,12 +1479,19 @@ export const StockCardTable: React.FC<StockCardTableProps> = ({
                             <input
                               type="number"
                               min={0}
+                              readOnly={isEditLocked}
                               value={item.out[d] || ''}
+                              onClick={() => {
+                                if (isEditLocked)
+                                  onRequestUnlock?.(`Ubah OUT ${d} "${item.namaBarang}"`);
+                              }}
                               onChange={(e) =>
                                 updateDateCellNumber(item.id, 'out', d, e.target.value)
                               }
                               aria-label={`Out ${d} ${item.namaBarang}`}
-                              className="w-full h-9 px-2 text-right font-mono tabular-nums bg-transparent focus:bg-amber-50 focus:outline-none text-amber-900"
+                              className={`w-full h-9 px-2 text-right font-mono tabular-nums bg-transparent focus:bg-amber-50 focus:outline-none text-amber-900 ${
+                                isEditLocked ? 'cursor-pointer' : ''
+                              }`}
                             />
                           </td>
                         ))}
@@ -1180,49 +1531,155 @@ export const StockCardTable: React.FC<StockCardTableProps> = ({
                       <input
                         type="number"
                         min={0}
+                        readOnly={isEditLocked}
                         value={item.sales ?? ''}
+                        onClick={() => {
+                          if (isEditLocked) onRequestUnlock?.(`Ubah Sales "${item.namaBarang}"`);
+                        }}
                         onChange={(e) => updateCellNumber(item.id, 'sales', e.target.value)}
                         aria-label={`Sales ${item.namaBarang}`}
-                        className="w-full h-9 px-2 text-right font-mono tabular-nums bg-transparent focus:bg-blue-50/60 focus:outline-none text-slate-800"
+                        className={`w-full h-9 px-2 text-right font-mono tabular-nums bg-transparent focus:bg-blue-50/60 focus:outline-none text-slate-800 ${
+                          isEditLocked ? 'cursor-pointer' : ''
+                        }`}
                       />
                     </td>
 
-                    {/* FISIK */}
-                    <td className="p-0 border-r border-slate-200">
-                      <input
-                        type="number"
-                        min={0}
-                        value={item.fisik ?? ''}
-                        onChange={(e) => updateCellNumber(item.id, 'fisik', e.target.value)}
-                        aria-label={`Fisik ${item.namaBarang}`}
-                        className="w-full h-9 px-2 text-right font-mono tabular-nums bg-transparent focus:bg-blue-50/60 focus:outline-none text-slate-800"
-                      />
-                    </td>
+                    {/* FISIK (Per Tanggal di Kolom Penuh, Ringkas menampilkan Fisik Terbaru) */}
+                    {viewMode === 'full' ? (
+                      fisikDates.map((d, dIdx) => {
+                        const rawDateVal = item.fisikByDate?.[d];
+                        const hasAnyByDate =
+                          item.fisikByDate && Object.keys(item.fisikByDate).length > 0;
+                        const cellVal =
+                          typeof rawDateVal === 'number'
+                            ? rawDateVal
+                            : !hasAnyByDate && dIdx === 0 && item.fisik !== null
+                            ? item.fisik
+                            : '';
 
-                    {/* SOH */}
-                    <td className="p-0 border-r border-slate-200">
-                      <input
-                        type="number"
-                        min={0}
-                        value={item.soh ?? ''}
-                        onChange={(e) => updateCellNumber(item.id, 'soh', e.target.value)}
-                        aria-label={`SOH ${item.namaBarang}`}
-                        className="w-full h-9 px-2 text-right font-mono tabular-nums bg-transparent focus:bg-blue-50/60 focus:outline-none text-slate-800"
-                      />
-                    </td>
+                        return (
+                          <td
+                            key={`${item.id}-fisik-${d}`}
+                            className="p-0 border-r border-slate-200 bg-sky-50/15"
+                          >
+                            <input
+                              type="number"
+                              min={0}
+                              readOnly={isEditLocked}
+                              value={cellVal}
+                              onClick={() => {
+                                if (isEditLocked)
+                                  onRequestUnlock?.(`Ubah Fisik ${d} "${item.namaBarang}"`);
+                              }}
+                              onChange={(e) => updateFisikDateCell(item.id, d, e.target.value)}
+                              aria-label={`Fisik ${d} ${item.namaBarang}`}
+                              className={`w-full h-9 px-2 text-right font-mono tabular-nums bg-transparent focus:bg-sky-50 focus:outline-none text-slate-800 ${
+                                isEditLocked ? 'cursor-pointer' : ''
+                              }`}
+                            />
+                          </td>
+                        );
+                      })
+                    ) : (
+                      <td
+                        className="py-2 px-3 border-r border-slate-200 text-right font-mono tabular-nums text-slate-800"
+                        title={
+                          item.latestFisikDate
+                            ? `Fisik terakhir (${item.latestFisikDate})`
+                            : 'Fisik terbaru'
+                        }
+                      >
+                        <div>{item.latestFisik !== null ? item.latestFisik : '—'}</div>
+                        {item.latestFisikDate && (
+                          <div className="text-[10px] text-slate-400 leading-tight">
+                            {item.latestFisikDate}
+                          </div>
+                        )}
+                      </td>
+                    )}
 
-                    {/* SELISIH */}
-                    <td
-                      className={`py-2 px-3 border-r border-slate-200 text-right font-mono tabular-nums font-semibold ${
-                        item.selisih < 0
-                          ? 'text-red-600'
-                          : item.selisih > 0
-                          ? 'text-amber-700'
-                          : 'text-emerald-700'
-                      }`}
-                    >
-                      {item.selisih > 0 ? `+${item.selisih}` : item.selisih}
-                    </td>
+                    {/* FISIK AKHIR (sebelah kanan Fisik per tanggal) */}
+                    {finalStockEnabled ? (
+                      <td className="p-0 border-r border-slate-200 bg-sky-50/35">
+                        <input
+                          type="number"
+                          min={0}
+                          readOnly={isEditLocked}
+                          value={item.fisikAkhir ?? ''}
+                          placeholder="—"
+                          onClick={() => {
+                            if (isEditLocked)
+                              onRequestUnlock?.(`Ubah Fisik Akhir "${item.namaBarang}"`);
+                          }}
+                          onChange={(e) => updateCellNumber(item.id, 'fisikAkhir', e.target.value)}
+                          aria-label={`Fisik Akhir ${item.namaBarang}`}
+                          title={
+                            item.fisikAkhir !== undefined && item.fisikAkhir !== null
+                              ? `Fisik Akhir: ${item.fisikAkhir}`
+                              : 'Isi angka Fisik Akhir atau simpan dari menu Stok Akhir'
+                          }
+                          className={`w-full h-9 px-2 text-right font-mono tabular-nums font-semibold bg-transparent focus:bg-sky-100/60 focus:outline-none text-sky-950 placeholder:text-slate-400 placeholder:font-normal ${
+                            isEditLocked ? 'cursor-pointer' : ''
+                          }`}
+                        />
+                      </td>
+                    ) : (
+                      <td
+                        className="py-2 px-3 border-r border-slate-200 text-right font-mono tabular-nums text-slate-300 bg-slate-50/60 select-none"
+                        title="Fisik Akhir dinonaktifkan sementara hingga event berakhir"
+                      >
+                        —
+                      </td>
+                    )}
+
+                    {/* SOH (Otomatis = Total Item - Sales) */}
+                    {sohEnabled ? (
+                      <td
+                        className="py-2 px-3 border-r border-slate-200 text-right font-mono tabular-nums font-semibold bg-indigo-50/30 text-indigo-900"
+                        title={`SOH = Total Item (${item.totalItem}) − Sales (${item.sales ?? 0})`}
+                      >
+                        {item.computedSoh}
+                      </td>
+                    ) : (
+                      <td
+                        className="py-2 px-3 border-r border-slate-200 text-right font-mono tabular-nums text-slate-300 bg-slate-50/60 select-none"
+                        title="SOH dinonaktifkan sementara hingga event berakhir"
+                      >
+                        —
+                      </td>
+                    )}
+
+                    {/* SELISIH (Fisik Akhir - SOH) */}
+                    {sohEnabled ? (
+                      item.effectiveFisikAkhir === null ? (
+                        <td
+                          className="py-2 px-3 border-r border-slate-200 text-right font-mono tabular-nums text-slate-400"
+                          title="Isi kolom Fisik Akhir atau Fisik per tanggal untuk menghitung selisih"
+                        >
+                          —
+                        </td>
+                      ) : (
+                        <td
+                          className={`py-2 px-3 border-r border-slate-200 text-right font-mono tabular-nums font-semibold ${
+                            item.selisih < 0
+                              ? 'text-red-600'
+                              : item.selisih > 0
+                              ? 'text-amber-700'
+                              : 'text-emerald-700'
+                          }`}
+                          title={`Selisih = Fisik Akhir (${item.effectiveFisikAkhir}) − SOH (${item.computedSoh})`}
+                        >
+                          {item.selisih > 0 ? `+${item.selisih}` : item.selisih}
+                        </td>
+                      )
+                    ) : (
+                      <td
+                        className="py-2 px-3 border-r border-slate-200 text-right font-mono tabular-nums text-slate-300 bg-slate-50/60 select-none"
+                        title="Selisih dinonaktifkan sementara hingga event berakhir"
+                      >
+                        —
+                      </td>
+                    )}
 
                     {/* Actions */}
                     <td className="py-2 px-3 text-right whitespace-nowrap">
@@ -1250,6 +1707,7 @@ export const StockCardTable: React.FC<StockCardTableProps> = ({
               </tbody>
             </table>
           </div>
+          </>
         )}
       </div>
 
@@ -1331,12 +1789,14 @@ export const StockCardTable: React.FC<StockCardTableProps> = ({
                 type="submit"
                 className="px-4 py-2 text-sm font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800"
               >
-                Simpan SKU
+                Tinjau SKU
               </button>
             </div>
           </form>
         </div>
       )}
+
+      <InputReviewModal review={reviewPayload} onClose={() => setReviewPayload(null)} />
     </div>
   );
 };
