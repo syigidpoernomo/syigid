@@ -1058,6 +1058,40 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "recordType", "payload", "clientCreatedAt", "orgScope", "createdByUid", "updatedByUid", "createdAt", "updatedAt"]
+    },
+    "PublicLobbyConfig": {
+      "title": "PublicLobbyConfig",
+      "description": "Public, zero-PII Lobby branding configuration (texts, fonts, colors, hero image) editable strictly by the bootstrapped app owner.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "const": "lobby" },
+        "brandName": { "type": "string", "maxLength": 40 },
+        "eyebrow": { "type": "string", "maxLength": 50 },
+        "title": { "type": "string", "maxLength": 120 },
+        "subtitle": { "type": "string", "maxLength": 220 },
+        "footerText": { "type": "string", "maxLength": 80 },
+        "showHeroImage": { "type": "boolean" },
+        "heroImageUrl": { "type": "string", "maxLength": 380000 },
+        "heroImageFit": { "type": "string", "enum": ["cover", "contain"] },
+        "accent": { "type": "string" },
+        "accentColor": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" },
+        "pageBgColor": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" },
+        "cardBgColor": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" },
+        "textColor": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" },
+        "mutedTextColor": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" },
+        "headingFont": { "type": "string" },
+        "bodyFont": { "type": "string" },
+        "orgScope": { "type": "string", "const": "kartustok-internal" },
+        "updatedByUid": { "type": "string" },
+        "clientUpdatedAt": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "brandName", "eyebrow", "title", "subtitle", "footerText",
+        "showHeroImage", "heroImageUrl", "heroImageFit", "accent",
+        "accentColor", "pageBgColor", "cardBgColor", "textColor", "mutedTextColor",
+        "headingFont", "bodyFont", "orgScope", "updatedByUid", "clientUpdatedAt", "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -1116,6 +1150,10 @@
     "/opsRecords/{recordId}": {
       "schema": { "$ref": "#/entities/OpsRecord" },
       "description": "Real-time ledger for Outbound, Sales, Jastiper, Opnames, and Booth Receipts with booth-scoped RBAC."
+    },
+    "/publicConfig/{configId}": {
+      "schema": { "$ref": "#/entities/PublicLobbyConfig" },
+      "description": "Public zero-PII Lobby appearance readable on all devices before login; writable strictly by bootstrapped owner."
     }
   }
 }

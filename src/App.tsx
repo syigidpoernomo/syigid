@@ -77,6 +77,7 @@ import { StorageEventPanel } from './components/StorageEventPanel';
 import { StorageBoothPanel } from './components/StorageBoothPanel';
 import { JastiperKeepPanel } from './components/JastiperKeepPanel';
 import { LobbyScreen } from './components/LobbyScreen';
+import { isLobbyOwnerEmail } from './services/lobbyConfigService';
 import {
   EventWhitewashPanel,
   type EventWhitewashOptions,
@@ -5066,17 +5067,19 @@ export default function App() {
             {authError && <div className="text-[10px] text-red-600 px-1">{authError}</div>}
           </div>
         )}
-        <button
-          type="button"
-          onClick={() => {
-            onActionDone?.();
-            setShowLobbyEditor(true);
-          }}
-          className="w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-100 transition-colors"
-        >
-          <Eye className="w-3.5 h-3.5 text-slate-500" />
-          Edit Tampilan Lobby
-        </button>
+        {isLobbyOwnerEmail(firebaseUser?.email) && (
+          <button
+            type="button"
+            onClick={() => {
+              onActionDone?.();
+              setShowLobbyEditor(true);
+            }}
+            className="w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-100 transition-colors"
+          >
+            <Eye className="w-3.5 h-3.5 text-slate-500" />
+            Edit Tampilan Lobby
+          </button>
+        )}
       </div>
 
       {/* Event Module Settings (Admin / Supervisor Only) */}
@@ -5295,7 +5298,9 @@ export default function App() {
     );
   }
 
-  if ((!firebaseUser && !allowLocalWithoutLogin) || isPendingRole || showLobbyEditor) {
+  const canEditLobby = isLobbyOwnerEmail(firebaseUser?.email);
+
+  if ((!firebaseUser && !allowLocalWithoutLogin) || isPendingRole || (showLobbyEditor && canEditLobby)) {
     return (
       <>
         {mapsQuotaExceeded && (
@@ -5321,13 +5326,16 @@ export default function App() {
           userProfile={userProfile}
           authError={authError}
           eventName={dateConfig.eventName}
+          canEditLobby={canEditLobby}
+          ownerUid={firebaseUser?.uid}
+          ownerEmail={firebaseUser?.email}
           onSignIn={() => void handleGoogleSignIn()}
           onSignOut={() => void handleGoogleSignOut()}
           onContinueLocal={
             !firebaseUser && !showLobbyEditor ? () => setAllowLocalWithoutLogin(true) : undefined
           }
-          startInEditMode={showLobbyEditor}
-          onBackToApp={showLobbyEditor ? () => setShowLobbyEditor(false) : undefined}
+          startInEditMode={showLobbyEditor && canEditLobby}
+          onBackToApp={showLobbyEditor && canEditLobby ? () => setShowLobbyEditor(false) : undefined}
         />
       </>
     );

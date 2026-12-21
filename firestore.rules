@@ -661,6 +661,68 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidHexColor(val) {
+      return val is string && val.matches('^#[0-9a-fA-F]{6}$');
+    }
+
+    function isValidLobbyFont(val) {
+      return val is string && val in [
+        'plus-jakarta', 'dm-sans', 'inter', 'poppins', 'playfair',
+        'space-grotesk', 'lora', 'montserrat', 'nunito', 'jetbrains-mono'
+      ];
+    }
+
+    function isValidLobbyAccent(val) {
+      return val is string && val in [
+        'slate', 'blue', 'emerald', 'rose', 'indigo', 'violet',
+        'amber', 'teal', 'cyan', 'orange', 'pink', 'stone'
+      ];
+    }
+
+    function isValidLobbyImageUrl(val) {
+      return val is string && (
+        val.size() == 0 ||
+        (val.size() <= 1500 && val.matches('^https://.*')) ||
+        (val.size() <= 380000 && val.matches('^data:image/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$'))
+      );
+    }
+
+    function isValidLobbyConfig(data) {
+      return data.keys().hasAll([
+          'id', 'brandName', 'eyebrow', 'title', 'subtitle', 'footerText',
+          'showHeroImage', 'heroImageUrl', 'heroImageFit', 'accent',
+          'accentColor', 'pageBgColor', 'cardBgColor', 'textColor', 'mutedTextColor',
+          'headingFont', 'bodyFont', 'orgScope', 'updatedByUid', 'clientUpdatedAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'brandName', 'eyebrow', 'title', 'subtitle', 'footerText',
+          'showHeroImage', 'heroImageUrl', 'heroImageFit', 'accent',
+          'accentColor', 'pageBgColor', 'cardBgColor', 'textColor', 'mutedTextColor',
+          'headingFont', 'bodyFont', 'orgScope', 'updatedByUid', 'clientUpdatedAt', 'updatedAt'
+        ]) &&
+        data.id == 'lobby' &&
+        data.brandName is string && data.brandName.size() >= 1 && data.brandName.size() <= 40 &&
+        data.eyebrow is string && data.eyebrow.size() >= 1 && data.eyebrow.size() <= 50 &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+        data.subtitle is string && data.subtitle.size() >= 1 && data.subtitle.size() <= 220 &&
+        data.footerText is string && data.footerText.size() >= 1 && data.footerText.size() <= 80 &&
+        data.showHeroImage is bool &&
+        isValidLobbyImageUrl(data.heroImageUrl) &&
+        data.heroImageFit is string && data.heroImageFit in ['cover', 'contain'] &&
+        isValidLobbyAccent(data.accent) &&
+        isValidHexColor(data.accentColor) &&
+        isValidHexColor(data.pageBgColor) &&
+        isValidHexColor(data.cardBgColor) &&
+        isValidHexColor(data.textColor) &&
+        isValidHexColor(data.mutedTextColor) &&
+        isValidLobbyFont(data.headingFont) &&
+        isValidLobbyFont(data.bodyFont) &&
+        isValidOrgScope(data.orgScope) &&
+        isValidId(data.updatedByUid) &&
+        data.clientUpdatedAt is string && data.clientUpdatedAt.size() >= 8 && data.clientUpdatedAt.size() <= 40 &&
+        data.updatedAt is timestamp;
+    }
+
     function isValidStockRecord(data) {
       return data.keys().hasAll([
           'id', 'no', 'barcode', 'plu', 'namaBarang',
@@ -1514,6 +1576,21 @@ service cloud.firestore {
         isValidId(recordId) &&
         existing().orgScope == 'kartustok-internal' &&
         isCentralWarehouseOrSupervisor();
+    }
+
+    // Public Lobby Appearance (Zero PII, visible before login, editable strictly by bootstrapped owner)
+    match /publicConfig/{configId} {
+      allow get: if isValidId(configId) && configId == 'lobby';
+      allow list: if false;
+
+      allow create, update: if isBootstrappedSuperAdmin() &&
+        isValidId(configId) &&
+        configId == 'lobby' &&
+        isValidLobbyConfig(incoming()) &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().updatedAt == request.time;
+
+      allow delete: if false;
     }
 
     // Startup connection validation probe (read-only check)
