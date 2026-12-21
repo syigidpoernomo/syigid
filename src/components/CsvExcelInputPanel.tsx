@@ -129,6 +129,7 @@ export const CsvExcelInputPanel: React.FC<CsvExcelInputPanelProps> = ({
   // Optional AI cleaning mode for messy CSV/Excel files
   const [aiMode, setAiMode] = useState<'auto' | 'inbound' | 'outbound' | 'opname'>('auto');
   const [isAiProcessing, setIsAiProcessing] = useState(false);
+  const [aiProgressText, setAiProgressText] = useState<string | null>(null);
   const [aiSummary, setAiSummary] = useState<string | null>(null);
   const [aiEntries, setAiEntries] = useState<AiParsedEntry[]>([]);
 
@@ -632,55 +633,88 @@ export const CsvExcelInputPanel: React.FC<CsvExcelInputPanelProps> = ({
 
   const handleAiCleanFromFile = async () => {
     if (!activeSheet) return;
-    const nonEmptyRows = activeSheet.rows
-      .filter((row) => row.some((c) => c.trim().length > 0))
-      .slice(0, 120);
+    const nonEmptyRows = activeSheet.rows.filter((row) =>
+      row.some((c) => c.trim().length > 0)
+    );
 
     if (nonEmptyRows.length === 0) {
       setErrorMsg('Sheet terpilih kosong dan tidak memiliki baris data untuk dianalisis AI.');
       return;
     }
 
-    const csvSnippet = nonEmptyRows.map((row) => row.join(' | ')).join('\n');
+    const CHUNK_SIZE = 30;
+    const firstRow = nonEmptyRows[0] || [];
+    const firstRowUpper = firstRow.map((c) => c.trim().toUpperCase()).join(' ');
+    const looksLikeHeader =
+      /(BARCODE|PLU|NAMA|KODE|SKU|QTY|JUMLAH|STOK|STOCK|ITEM|PRODUK|DC AWAL)/.test(firstRowUpper);
+    const headerHint = looksLikeHeader ? firstRow.join(' | ') : '';
+    const dataRows = looksLikeHeader && nonEmptyRows.length > 1 ? nonEmptyRows.slice(1) : nonEmptyRows;
+    const totalChunks = Math.ceil(dataRows.length / CHUNK_SIZE);
 
     setIsAiProcessing(true);
+    setAiProgressText(null);
     setErrorMsg(null);
     setSuccessMsg(null);
 
     try {
-      const res = await fetch('/api/ai/parse-stock', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          rawText: `File: ${loadedFileName} (Sheet: ${activeSheet.name})\n${csvSnippet}`,
-          mode: aiMode,
-          dateConfig,
-          existingCatalog: computedItems.map((i) => ({
-            id: i.id,
-            barcode: i.barcode,
-            plu: i.plu,
-            namaBarang: i.namaBarang,
-            sisa: i.sisa,
-            totalItem: i.totalItem,
-          })),
-        }),
-      });
+      const catalogSnapshot = computedItems.map((i) => ({
+        id: i.id,
+        barcode: i.barcode,
+        plu: i.plu,
+        namaBarang: i.namaBarang,
+        sisa: i.sisa,
+        totalItem: i.totalItem,
+      }));
+      const allExtracted: Array<Omit<AiParsedEntry, 'id' | 'selected'>> = [];
 
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || 'Gagal merapikan file CSV/Excel dengan AI.');
+      for (let i = 0; i < dataRows.length; i += CHUNK_SIZE) {
+        const chunkIdx = Math.floor(i / CHUNK_SIZE) + 1;
+        const chunkRows = dataRows.slice(i, i + CHUNK_SIZE);
+        setAiProgressText(
+          `Merapikan AI bagian ${chunkIdx}/${totalChunks} (${Math.min(
+            i + chunkRows.length,
+            dataRows.length
+          )}/${dataRows.length} baris)...`
+        );
+        const csvSnippet = headerHint
+          ? [headerHint, ...chunkRows.map((row) => row.join(' | '))].join('\n')
+          : chunkRows.map((row) => row.join(' | ')).join('\n');
+
+        const res = await fetch('/api/ai/parse-stock', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            rawText: `File: ${loadedFileName} (Sheet: ${activeSheet.name}, Bagian ${chunkIdx}/${totalChunks})\n${csvSnippet}`,
+            mode: aiMode,
+            dateConfig,
+            existingCatalog: catalogSnapshot,
+          }),
+        });
+
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(
+            data.error || `Gagal merapikan bagian ${chunkIdx}/${totalChunks} dengan AI.`
+          );
+        }
+
+        const chunkEntries: Array<Omit<AiParsedEntry, 'id' | 'selected'>> = Array.isArray(
+          data.entries
+        )
+          ? data.entries
+          : [];
+        allExtracted.push(...chunkEntries);
       }
 
-      const rawEntries: Array<Omit<AiParsedEntry, 'id' | 'selected'>> = Array.isArray(data.entries)
-        ? data.entries
-        : [];
-      if (rawEntries.length === 0) {
+      if (allExtracted.length === 0) {
         setErrorMsg('AI tidak menemukan entri barang dan jumlah qty yang valid dari file ini.');
         return;
       }
 
-      setAiSummary(data.summary || `AI mengekstrak ${rawEntries.length} baris dari file.`);
-      const sortedAi = [...rawEntries].sort((a, b) =>
+      setAiSummary(
+        `AI mengekstrak ${allExtracted.length} baris dari ${dataRows.length} baris file (${totalChunks} bagian).`
+      );
+      const sortedAi = [...allExtracted].sort((a, b) =>
         (a.namaBarang || '')
           .trim()
           .localeCompare((b.namaBarang || '').trim(), 'id-ID', {
@@ -699,6 +733,7 @@ export const CsvExcelInputPanel: React.FC<CsvExcelInputPanelProps> = ({
       setErrorMsg(err instanceof Error ? err.message : 'Terjadi kesalahan saat analisis AI.');
     } finally {
       setIsAiProcessing(false);
+      setAiProgressText(null);
     }
   };
 
@@ -1069,7 +1104,7 @@ export const CsvExcelInputPanel: React.FC<CsvExcelInputPanelProps> = ({
                     className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-blue-700 bg-blue-50 border border-blue-200 rounded-lg hover:bg-blue-100 disabled:opacity-50 transition-colors whitespace-nowrap"
                   >
                     <Sparkles className="w-3.5 h-3.5" />
-                    {isAiProcessing ? 'Merapikan dengan AI...' : 'Rapikan via AI'}
+                    {isAiProcessing ? aiProgressText || 'Merapikan dengan AI...' : 'Rapikan via AI'}
                   </button>
                 </div>
               </div>

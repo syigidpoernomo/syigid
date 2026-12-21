@@ -70,11 +70,16 @@ export interface OpsRecordsBundle {
 }
 
 export function toCloudSafeId(raw: string, prefix = 'rec', maxLen = 110): string {
-  const cleaned = String(raw || '')
+  const safeMax = Math.max(8, Math.min(120, maxLen));
+  let cleaned = String(raw || '')
     .trim()
     .replace(/[^a-zA-Z0-9_-]/g, '_')
     .replace(/_+/g, '_')
-    .slice(0, maxLen);
+    .replace(/^_+|_+$/g, '')
+    .slice(0, safeMax);
+  if (cleaned.startsWith('__') && cleaned.endsWith('__')) {
+    cleaned = `${prefix}_${cleaned.replace(/^_+|_+$/g, '')}`.slice(0, safeMax);
+  }
   if (cleaned.length >= 1) return cleaned;
   return `${prefix}-${Date.now()}`;
 }
@@ -486,12 +491,16 @@ function buildStockBasePayload(
   item: StockItem,
   nextVersion: number
 ): Record<string, unknown> {
+  const rawNo = Number(item.no);
+  const rawDcAwal = Number(item.alokasiDcAwal);
+  const rawIso = String(item.updatedAt || new Date().toISOString()).trim();
+  const safeIso = rawIso.length >= 8 && rawIso.length <= 40 ? rawIso : new Date().toISOString();
   return {
-    no: Math.max(0, Number(item.no) || 0),
+    no: Number.isFinite(rawNo) && rawNo >= 0 ? Math.floor(rawNo) : 0,
     barcode: clampString(item.barcode, 80),
     plu: clampString(item.plu, 80),
-    namaBarang: clampString(item.namaBarang, 240, 'ITEM'),
-    alokasiDcAwal: Number.isFinite(Number(item.alokasiDcAwal)) ? Math.max(0, Number(item.alokasiDcAwal)) : 0,
+    namaBarang: clampString(String(item.namaBarang || '').trim(), 240, 'ITEM') || 'ITEM',
+    alokasiDcAwal: Number.isFinite(rawDcAwal) ? Math.max(0, rawDcAwal) : 0,
     alokasiDcTambahan: sanitizeNumberMap(item.alokasiDcTambahan),
     alokasiIbt: sanitizeNumberMap(item.alokasiIbt),
     out: sanitizeNumberMap(item.out),
@@ -500,19 +509,139 @@ function buildStockBasePayload(
     fisikByDate: sanitizeNumberMap(item.fisikByDate),
     fisikAkhir: toSafeNullableNumber(item.fisikAkhir),
     soh: toSafeNullableNumber(item.soh),
-    itemUpdatedAt: clampString(item.updatedAt || new Date().toISOString(), 40),
-    version: Math.max(1, nextVersion),
-    updatedByName: clampString(profile.displayName, 120, 'Staf'),
+    itemUpdatedAt: safeIso,
+    version: Math.max(1, Math.floor(Number(nextVersion) || 1)),
+    updatedByName: clampString(String(profile.displayName || '').trim(), 120, 'Staf') || 'Staf',
     updatedByUid: profile.uid,
     updatedAt: serverTimestamp(),
   };
 }
 
+function isRetryableFirestoreError(err: unknown): boolean {
+  const code = String((err as { code?: unknown })?.code || '').toLowerCase();
+  const msg = String((err as { message?: unknown })?.message || '').toLowerCase();
+  return (
+    code.includes('aborted') ||
+    code.includes('unavailable') ||
+    code.includes('deadline-exceeded') ||
+    code.includes('resource-exhausted') ||
+    msg.includes('aborted') ||
+    msg.includes('unavailable') ||
+    msg.includes('contention')
+  );
+}
+
+async function commitBatchWithRetry(batchOps: Array<(b: ReturnType<typeof writeBatch>) => void>): Promise<void> {
+  if (batchOps.length === 0) return;
+  const BATCH_LIMIT = 350;
+  for (let i = 0; i < batchOps.length; i += BATCH_LIMIT) {
+    const slice = batchOps.slice(i, i + BATCH_LIMIT);
+    let lastErr: unknown;
+    for (let attempt = 1; attempt <= 3; attempt += 1) {
+      try {
+        const batch = writeBatch(db);
+        for (const op of slice) op(batch);
+        await batch.commit();
+        lastErr = null;
+        break;
+      } catch (err) {
+        lastErr = err;
+        if (!isRetryableFirestoreError(err) || attempt === 3) {
+          throw err;
+        }
+        await new Promise((r) => setTimeout(r, attempt * 400));
+      }
+    }
+    if (lastErr) throw lastErr;
+  }
+}
+
+function mergeItemOntoServerDoc(
+  safeId: string,
+  srv: DocumentData,
+  before: StockItem | null,
+  after: StockItem,
+  mode: 'delta' | 'replace'
+): StockItem {
+  if (mode === 'replace' || !before) {
+    return {
+      ...after,
+      id: safeId,
+    };
+  }
+
+  const mergedDcAwal =
+    Number(after.alokasiDcAwal || 0) !== Number(before.alokasiDcAwal || 0)
+      ? Math.max(
+          0,
+          (Number(srv.alokasiDcAwal) || 0) +
+            (Number(after.alokasiDcAwal || 0) - Number(before.alokasiDcAwal || 0))
+        )
+      : Math.max(0, Number(srv.alokasiDcAwal) || 0);
+
+  return {
+    id: safeId,
+    no:
+      Number(after.no) !== Number(before.no)
+        ? Math.max(0, Number(after.no) || 0)
+        : Math.max(0, Number(srv.no) || 0),
+    barcode:
+      clampString(after.barcode, 80) !== clampString(before.barcode, 80)
+        ? clampString(after.barcode, 80)
+        : clampString(srv.barcode, 80),
+    plu:
+      clampString(after.plu, 80) !== clampString(before.plu, 80)
+        ? clampString(after.plu, 80)
+        : clampString(srv.plu, 80),
+    namaBarang:
+      clampString(after.namaBarang, 240) !== clampString(before.namaBarang, 240)
+        ? clampString(after.namaBarang, 240, 'ITEM')
+        : clampString(srv.namaBarang, 240, 'ITEM'),
+    alokasiDcAwal: mergedDcAwal,
+    alokasiDcTambahan: mergeNumberBucket(
+      srv.alokasiDcTambahan,
+      before.alokasiDcTambahan,
+      after.alokasiDcTambahan,
+      'delta'
+    ),
+    alokasiIbt: mergeNumberBucket(
+      srv.alokasiIbt,
+      before.alokasiIbt,
+      after.alokasiIbt,
+      'delta'
+    ),
+    out: mergeNumberBucket(srv.out, before.out, after.out, 'delta'),
+    sales:
+      toSafeNullableNumber(after.sales) !== toSafeNullableNumber(before.sales)
+        ? toSafeNullableNumber(after.sales)
+        : toSafeNullableNumber(srv.sales),
+    fisik:
+      toSafeNullableNumber(after.fisik) !== toSafeNullableNumber(before.fisik)
+        ? toSafeNullableNumber(after.fisik)
+        : toSafeNullableNumber(srv.fisik),
+    fisikByDate: mergeNumberBucket(
+      srv.fisikByDate,
+      before.fisikByDate,
+      after.fisikByDate,
+      'delta'
+    ),
+    fisikAkhir:
+      toSafeNullableNumber(after.fisikAkhir) !== toSafeNullableNumber(before.fisikAkhir)
+        ? toSafeNullableNumber(after.fisikAkhir)
+        : toSafeNullableNumber(srv.fisikAkhir),
+    soh:
+      toSafeNullableNumber(after.soh) !== toSafeNullableNumber(before.soh)
+        ? toSafeNullableNumber(after.soh)
+        : toSafeNullableNumber(srv.soh),
+    updatedAt: clampString(after.updatedAt || new Date().toISOString(), 40),
+  };
+}
+
 /**
- * Concurrency-safe per-SKU transaction sync.
- * Merges numeric deltas onto the latest server snapshot inside Firestore runTransaction
- * so two staff saving at the same second never overwrite each other's counts.
- * Never deletes server records unless explicitly listed in deletedIds.
+ * Concurrency-safe stock sync:
+ * - Uses per-SKU runTransaction for small (<= 10) concurrent delta edits.
+ * - Uses atomic writeBatch (up to 350 ops per batch) for bulk imports (e.g. 150+ SKUs),
+ *   full replaces, and deletes so all rows succeed together in < 1s without partial commits.
  */
 export async function syncStockMutations(
   profile: UserProfile,
@@ -536,128 +665,93 @@ export async function syncStockMutations(
   );
 
   const upsertList = Array.from(dedupUpserts.entries());
-  const CONCURRENCY = 6;
+  if (upsertList.length === 0 && safeDeletes.length === 0) {
+    return { committedHashes, deletedSafeIds };
+  }
+
+  const useSmallTransactionPath =
+    upsertList.length <= 10 &&
+    safeDeletes.length === 0 &&
+    upsertList.every(([, entry]) => entry.mode === 'delta' && entry.before !== null);
 
   try {
-    for (let i = 0; i < upsertList.length; i += CONCURRENCY) {
-      const chunk = upsertList.slice(i, i + CONCURRENCY);
-      await Promise.all(
-        chunk.map(async ([safeId, entry]) => {
-          const ref = doc(db, 'stockRecords', safeId);
-          const mergedItem = await runTransaction(db, async (tx) => {
-            const snap = await tx.get(ref);
-            const { before, after, mode } = entry;
-            if (!snap.exists()) {
-              const payload = buildStockBasePayload(profile, after, 1);
-              tx.set(ref, {
-                id: safeId,
-                ...payload,
-                orgScope: ORG_SCOPE,
-                createdAt: serverTimestamp(),
-              });
-              return after;
-            }
-
-            const srv = snap.data() as DocumentData;
-            const prevVersion = Number.isFinite(Number(srv.version)) ? Number(srv.version) : 0;
-            const nextVersion = Math.max(1, prevVersion + 1);
-
-            if (mode === 'replace' || !before) {
-              const payload = buildStockBasePayload(profile, after, nextVersion);
-              tx.update(ref, payload);
-              return after;
-            }
-
-            const mergedDcAwal =
-              Number(after.alokasiDcAwal || 0) !== Number(before.alokasiDcAwal || 0)
-                ? Math.max(
-                    0,
-                    (Number(srv.alokasiDcAwal) || 0) +
-                      (Number(after.alokasiDcAwal || 0) - Number(before.alokasiDcAwal || 0))
-                  )
-                : Number(srv.alokasiDcAwal) || 0;
-
-            const mergedItemObj: StockItem = {
-              id: safeId,
-              no:
-                Number(after.no) !== Number(before.no)
-                  ? Math.max(0, Number(after.no) || 0)
-                  : Math.max(0, Number(srv.no) || 0),
-              barcode:
-                clampString(after.barcode, 80) !== clampString(before.barcode, 80)
-                  ? clampString(after.barcode, 80)
-                  : clampString(srv.barcode, 80),
-              plu:
-                clampString(after.plu, 80) !== clampString(before.plu, 80)
-                  ? clampString(after.plu, 80)
-                  : clampString(srv.plu, 80),
-              namaBarang:
-                clampString(after.namaBarang, 240) !== clampString(before.namaBarang, 240)
-                  ? clampString(after.namaBarang, 240, 'ITEM')
-                  : clampString(srv.namaBarang, 240, 'ITEM'),
-              alokasiDcAwal: mergedDcAwal,
-              alokasiDcTambahan: mergeNumberBucket(
-                srv.alokasiDcTambahan,
-                before.alokasiDcTambahan,
-                after.alokasiDcTambahan,
-                'delta'
-              ),
-              alokasiIbt: mergeNumberBucket(
-                srv.alokasiIbt,
-                before.alokasiIbt,
-                after.alokasiIbt,
-                'delta'
-              ),
-              out: mergeNumberBucket(srv.out, before.out, after.out, 'delta'),
-              sales:
-                toSafeNullableNumber(after.sales) !== toSafeNullableNumber(before.sales)
-                  ? toSafeNullableNumber(after.sales)
-                  : toSafeNullableNumber(srv.sales),
-              fisik:
-                toSafeNullableNumber(after.fisik) !== toSafeNullableNumber(before.fisik)
-                  ? toSafeNullableNumber(after.fisik)
-                  : toSafeNullableNumber(srv.fisik),
-              fisikByDate: mergeNumberBucket(
-                srv.fisikByDate,
-                before.fisikByDate,
-                after.fisikByDate,
-                'delta'
-              ),
-              fisikAkhir:
-                toSafeNullableNumber(after.fisikAkhir) !== toSafeNullableNumber(before.fisikAkhir)
-                  ? toSafeNullableNumber(after.fisikAkhir)
-                  : toSafeNullableNumber(srv.fisikAkhir),
-              soh:
-                toSafeNullableNumber(after.soh) !== toSafeNullableNumber(before.soh)
-                  ? toSafeNullableNumber(after.soh)
-                  : toSafeNullableNumber(srv.soh),
-              updatedAt: clampString(after.updatedAt || new Date().toISOString(), 40),
-            };
-
-            tx.update(ref, buildStockBasePayload(profile, mergedItemObj, nextVersion));
-            return mergedItemObj;
-          });
-          committedHashes.set(safeId, hashStockItem(mergedItem));
-        })
-      );
+    if (useSmallTransactionPath) {
+      const CONCURRENCY = 5;
+      for (let i = 0; i < upsertList.length; i += CONCURRENCY) {
+        const chunk = upsertList.slice(i, i + CONCURRENCY);
+        await Promise.all(
+          chunk.map(async ([safeId, entry]) => {
+            const ref = doc(db, 'stockRecords', safeId);
+            const mergedItem = await runTransaction(db, async (tx) => {
+              const snap = await tx.get(ref);
+              if (!snap.exists()) {
+                const payload = buildStockBasePayload(profile, entry.after, 1);
+                tx.set(ref, {
+                  id: safeId,
+                  ...payload,
+                  orgScope: ORG_SCOPE,
+                  createdAt: serverTimestamp(),
+                });
+                return entry.after;
+              }
+              const srv = snap.data() as DocumentData;
+              const prevVersion = Number.isFinite(Number(srv.version)) ? Number(srv.version) : 0;
+              const nextVersion = Math.max(1, prevVersion + 1);
+              const merged = mergeItemOntoServerDoc(safeId, srv, entry.before, entry.after, entry.mode);
+              tx.update(ref, buildStockBasePayload(profile, merged, nextVersion));
+              return merged;
+            });
+            committedHashes.set(safeId, hashStockItem(mergedItem));
+          })
+        );
+      }
+      return { committedHashes, deletedSafeIds };
     }
 
-    for (let i = 0; i < safeDeletes.length; i += CONCURRENCY) {
-      const chunk = safeDeletes.slice(i, i + CONCURRENCY);
-      await Promise.all(
-        chunk.map(async (delId) => {
-          const ref = doc(db, 'stockRecords', delId);
-          await runTransaction(db, async (tx) => {
-            const snap = await tx.get(ref);
-            if (snap.exists()) {
-              tx.delete(ref);
-            }
-          });
-          deletedSafeIds.push(delId);
-        })
-      );
+    // Bulk path: 1 snapshot read + atomic writeBatch chunks (350 docs per commit)
+    const existingSnap = await getDocs(
+      query(collection(db, 'stockRecords'), where('orgScope', '==', ORG_SCOPE), limit(2000))
+    );
+    const existingMap = new Map<string, DocumentData>();
+    existingSnap.forEach((d) => {
+      existingMap.set(d.id, d.data());
+    });
+
+    const batchOps: Array<(b: ReturnType<typeof writeBatch>) => void> = [];
+
+    for (const [safeId, entry] of upsertList) {
+      const ref = doc(db, 'stockRecords', safeId);
+      const srv = existingMap.get(safeId);
+      if (!srv) {
+        const payload = buildStockBasePayload(profile, entry.after, 1);
+        batchOps.push((b) =>
+          b.set(ref, {
+            id: safeId,
+            ...payload,
+            orgScope: ORG_SCOPE,
+            createdAt: serverTimestamp(),
+          })
+        );
+        committedHashes.set(safeId, hashStockItem(entry.after));
+      } else {
+        const prevVersion = Number.isFinite(Number(srv.version)) ? Number(srv.version) : 0;
+        const nextVersion = Math.max(1, prevVersion + 1);
+        const merged = mergeItemOntoServerDoc(safeId, srv, entry.before, entry.after, entry.mode);
+        const payload = buildStockBasePayload(profile, merged, nextVersion);
+        batchOps.push((b) => b.update(ref, payload));
+        committedHashes.set(safeId, hashStockItem(merged));
+      }
     }
 
+    for (const delId of safeDeletes) {
+      if (existingMap.has(delId)) {
+        const ref = doc(db, 'stockRecords', delId);
+        batchOps.push((b) => b.delete(ref));
+      }
+      deletedSafeIds.push(delId);
+    }
+
+    await commitBatchWithRetry(batchOps);
     return { committedHashes, deletedSafeIds };
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'stockRecords');

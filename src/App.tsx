@@ -598,6 +598,7 @@ export default function App() {
   const pendingStockDeletesRef = React.useRef<Set<string>>(new Set());
   const pendingStockReplaceRef = React.useRef(false);
   const pendingFullReplaceKeepIdsRef = React.useRef<Set<string> | null>(null);
+  const stockSyncFailedRef = React.useRef(false);
   const isWhitewashingStockRef = React.useRef(false);
   const isWhitewashingOpsRef = React.useRef(false);
   const isApplyingRemoteStockRef = React.useRef(false);
@@ -1134,8 +1135,8 @@ export default function App() {
         if (remoteSorted.length > 0) {
           loadedFromBundledTemplateRef.current = false;
         }
-        if (pendingStockReplaceRef.current || isWhitewashingStockRef.current) {
-          // While a full replace or whitewash is committing, avoid resurrecting old remote rows mid-flight
+        if (pendingStockReplaceRef.current || isWhitewashingStockRef.current || stockSyncFailedRef.current) {
+          // While a full replace, whitewash, or failed sync retry is pending, never overwrite local rows with partial remote snapshots
           setStockCloudReady(true);
           return;
         }
@@ -1374,20 +1375,21 @@ export default function App() {
           if (activeStockPushCountRef.current <= 1) {
             userMutatedStockRef.current = false;
             pendingStockReplaceRef.current = false;
+            stockSyncFailedRef.current = false;
           }
           setCloudSyncWarning(null);
         })
         .catch((err) => {
-          console.error('Cloud stockRecords transaction error:', err);
-          if (activeStockPushCountRef.current <= 1) {
-            pendingStockReplaceRef.current = false;
-            pendingFullReplaceKeepIdsRef.current = null;
-          }
-          setCloudSyncWarning('Perubahan stok gagal tersinkron ke cloud. Periksa koneksi internet atau izin role Anda.');
+          console.error('Cloud stockRecords batch sync error:', err);
+          stockSyncFailedRef.current = true;
+          setCloudSyncWarning(
+            `Sebagian atau seluruh perubahan stok (${upserts.length} SKU) belum tersinkron ke cloud. Data lokal Anda tetap aman—klik "Sinkron Ulang" setelah koneksi stabil.`
+          );
         })
         .finally(() => {
           activeStockPushCountRef.current = Math.max(0, activeStockPushCountRef.current - 1);
-          pendingStockPushRef.current = activeStockPushCountRef.current > 0;
+          pendingStockPushRef.current =
+            activeStockPushCountRef.current > 0 || stockSyncFailedRef.current;
         });
     }, delayMs);
     return () => clearTimeout(timer);
@@ -5816,13 +5818,31 @@ export default function App() {
                   <AlertTriangle className="w-4 h-4 shrink-0 text-amber-600 mt-0.5" />
                   <span>{cloudSyncWarning}</span>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setCloudSyncWarning(null)}
-                  className="shrink-0 font-semibold text-amber-800 hover:text-amber-950"
-                >
-                  Tutup
-                </button>
+                <div className="flex items-center gap-2 shrink-0">
+                  {stockSyncFailedRef.current && userProfile && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        stockSyncFailedRef.current = false;
+                        pendingStockReplaceRef.current = true;
+                        userMutatedStockRef.current = true;
+                        pendingStockPushRef.current = true;
+                        setCloudSyncWarning(null);
+                        setItems((prev) => [...prev]);
+                      }}
+                      className="px-2.5 py-1 rounded-md bg-amber-900 text-white font-semibold hover:bg-amber-800 transition-colors"
+                    >
+                      Sinkron Ulang
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setCloudSyncWarning(null)}
+                    className="shrink-0 font-semibold text-amber-800 hover:text-amber-950"
+                  >
+                    Tutup
+                  </button>
+                </div>
               </div>
             )}
             {whitewashSyncNotice && (

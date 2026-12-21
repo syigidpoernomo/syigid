@@ -419,6 +419,7 @@ ${rawText.trim() || '(Lihat gambar terlampir untuk mengekstrak seluruh baris bar
           contents: { parts },
           config: {
             systemInstruction,
+            maxOutputTokens: 16384,
             thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
             responseMimeType: 'application/json',
             responseSchema: {
@@ -472,8 +473,24 @@ ${rawText.trim() || '(Lihat gambar terlampir untuk mengekstrak seluruh baris bar
         })
       );
 
+      const finishReason = response.candidates?.[0]?.finishReason;
+      if (finishReason === 'MAX_TOKENS') {
+        return res.status(413).json({
+          error:
+            'Jumlah barang terlalu banyak dalam satu permintaan AI. Gunakan impor langsung CSV/Excel atau kirim dalam bagian yang lebih kecil.',
+        });
+      }
+
       const rawJson = (response.text ?? '{}').trim();
-      const parsed = JSON.parse(rawJson);
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(rawJson);
+      } catch {
+        return res.status(502).json({
+          error:
+            'Output AI terpotong atau tidak lengkap untuk jumlah baris ini. Coba ulangi atau gunakan impor CSV/Excel langsung.',
+        });
+      }
       return res.json(parsed);
     } catch (err: any) {
       console.error('[AI parse-stock error]', err);

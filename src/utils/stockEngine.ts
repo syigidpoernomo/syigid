@@ -279,20 +279,39 @@ export function computeStockItem(item: StockItem, dateConfig: DateColumnsConfig)
   };
 }
 
+function parseLocalizedNumber(raw: string): number | null {
+  const s = raw.trim().replace(/\s+/g, '');
+  if (!s) return null;
+  // Indonesian thousands separator e.g. 1.500 or 12.000.000
+  if (/^-?\d{1,3}(\.\d{3})+$/.test(s)) {
+    const n = Number(s.replace(/\./g, ''));
+    return Number.isFinite(n) ? n : null;
+  }
+  // English thousands separator e.g. 1,500 or 12,000,000
+  if (/^-?\d{1,3}(,\d{3})+$/.test(s)) {
+    const n = Number(s.replace(/,/g, ''));
+    return Number.isFinite(n) ? n : null;
+  }
+  // Mixed Indonesian e.g. 1.500,50
+  if (/^-?\d{1,3}(\.\d{3})+,\d+$/.test(s)) {
+    const n = Number(s.replace(/\./g, '').replace(',', '.'));
+    return Number.isFinite(n) ? n : null;
+  }
+  const cleaned = s.replace(/[^\d.-]/g, '');
+  if (!cleaned) return null;
+  const n = Number(cleaned);
+  return Number.isFinite(n) ? n : null;
+}
+
 function toNumberOrZero(val: unknown): number {
   if (val === null || val === undefined || val === '') return 0;
-  const cleaned = String(val).replace(/[^\d.-]/g, '');
-  const n = Number(cleaned);
-  return Number.isFinite(n) ? n : 0;
+  const n = parseLocalizedNumber(String(val));
+  return n !== null ? n : 0;
 }
 
 function toNullableNumber(val: unknown): number | null {
   if (val === null || val === undefined) return null;
-  const s = String(val).trim();
-  if (!s) return null;
-  const cleaned = s.replace(/[^\d.-]/g, '');
-  const n = Number(cleaned);
-  return Number.isFinite(n) ? n : null;
+  return parseLocalizedNumber(String(val));
 }
 
 function colIndexToLetter(index: number): string {
@@ -413,6 +432,7 @@ export function parseTemplateMatrix(rows: unknown[][]): {
 
     const startRow = hasExplicitHeader ? headerRowIdx + 1 : 0;
     const items: StockItem[] = [];
+    const usedIds = new Set<string>();
 
     for (let r = startRow; r < matrix.length; r++) {
       const row = matrix[r];
@@ -434,27 +454,44 @@ export function parseTemplateMatrix(rows: unknown[][]): {
         nama = idxNama >= 0 ? row[idxNama] || '' : '';
         qty = idxQty >= 0 ? Math.max(0, Math.round(toNumberOrZero(row[idxQty]))) : 0;
       } else {
-        // Headerless fallback: expect [Barcode, PLU, Nama Barang, QTY], [No, Barcode, PLU, Nama, QTY], or 3-col fallback
-        const nonEmptyCols = row.filter((c) => c.length > 0);
-        if (nonEmptyCols.length >= 5 && isNumericCell(row[0] || '') && isNumericCell(row[4] || '')) {
+        // Trim only trailing empty columns so rows with empty PLU/barcode keep their real column positions
+        let endIdx = row.length - 1;
+        while (endIdx >= 0 && !row[endIdx]) endIdx -= 1;
+        const trimmedLen = endIdx + 1;
+
+        if (trimmedLen >= 5 && isNumericCell(row[0] || '') && isNumericCell(row[4] || '')) {
           barcode = row[1] || '';
           plu = row[2] || '';
           nama = row[3] || '';
           qty = Math.max(0, Math.round(toNumberOrZero(row[4])));
-        } else if (nonEmptyCols.length >= 4 && isNumericCell(row[3] || '')) {
+        } else if (trimmedLen >= 4 && isNumericCell(row[3] || '')) {
           barcode = row[0] || '';
           plu = row[1] || '';
           nama = row[2] || '';
           qty = Math.max(0, Math.round(toNumberOrZero(row[3])));
-        } else if (nonEmptyCols.length === 3 && isNumericCell(row[2] || '')) {
+        } else if (trimmedLen === 3 && isNumericCell(row[2] || '')) {
           const split = splitItemCode(row[0] || '');
           barcode = split.barcode;
           plu = split.plu;
           nama = row[1] || '';
           qty = Math.max(0, Math.round(toNumberOrZero(row[2])));
-        } else if (nonEmptyCols.length === 2 && isNumericCell(row[1] || '')) {
+        } else if (trimmedLen === 2 && isNumericCell(row[1] || '')) {
           nama = row[0] || '';
           qty = Math.max(0, Math.round(toNumberOrZero(row[1])));
+        } else if (trimmedLen >= 2 && isNumericCell(row[trimmedLen - 1] || '')) {
+          // Graceful fallback when columns have extra/optional empty spacing
+          qty = Math.max(0, Math.round(toNumberOrZero(row[trimmedLen - 1])));
+          const leading = row.slice(0, trimmedLen - 1).filter((c) => c.length > 0);
+          if (leading.length >= 2) {
+            nama = leading[leading.length - 1];
+            const split = splitItemCode(leading[0]);
+            barcode = split.barcode || (leading.length >= 3 ? leading[0] : '');
+            plu = split.plu || (leading.length >= 3 ? leading[1] : '');
+          } else if (leading.length === 1) {
+            nama = leading[0];
+          } else {
+            continue;
+          }
         } else {
           continue;
         }
@@ -465,20 +502,22 @@ export function parseTemplateMatrix(rows: unknown[][]): {
         .trim()
         .replace(/[^a-zA-Z0-9_-]/g, '_')
         .replace(/_+/g, '_')
+        .replace(/^_+|_+$/g, '')
         .slice(0, 80);
       const baseId = `sku-${rawKey || items.length + 1}`;
       let safeParsedId = baseId;
       let dupSuffix = 2;
-      while (items.some((it) => it.id === safeParsedId)) {
+      while (usedIds.has(safeParsedId)) {
         safeParsedId = `${baseId}-${dupSuffix}`;
         dupSuffix += 1;
       }
+      usedIds.add(safeParsedId);
       items.push({
         id: safeParsedId,
         no: items.length + 1,
-        barcode,
-        plu,
-        namaBarang: (nama || `ITEM ${items.length + 1}`).toUpperCase(),
+        barcode: barcode.slice(0, 80),
+        plu: plu.slice(0, 80),
+        namaBarang: (nama || `ITEM ${items.length + 1}`).toUpperCase().slice(0, 240),
         alokasiDcAwal: qty,
         alokasiDcTambahan: {},
         alokasiIbt: {},
@@ -555,6 +594,7 @@ export function parseTemplateMatrix(rows: unknown[][]): {
   };
 
   const items: StockItem[] = [];
+  const usedTemplateIds = new Set<string>();
   for (let r = headerRowIdx + 2; r < matrix.length; r++) {
     const row = matrix[r];
     if (!row || row.every((c) => !c)) continue;
@@ -605,22 +645,24 @@ export function parseTemplateMatrix(rows: unknown[][]): {
       .trim()
       .replace(/[^a-zA-Z0-9_-]/g, '_')
       .replace(/_+/g, '_')
+      .replace(/^_+|_+$/g, '')
       .slice(0, 80);
     const baseId = `sku-${rawKey || items.length + 1}`;
     let safeParsedId = baseId;
     let dupSuffix = 2;
-    while (items.some((it) => it.id === safeParsedId)) {
+    while (usedTemplateIds.has(safeParsedId)) {
       safeParsedId = `${baseId}-${dupSuffix}`;
       dupSuffix += 1;
     }
+    usedTemplateIds.add(safeParsedId);
 
     items.push({
       id: safeParsedId,
       no: parsedNo > 0 ? parsedNo : items.length + 1,
-      barcode,
-      plu,
-      namaBarang,
-      alokasiDcAwal: idxDcAwal >= 0 ? toNumberOrZero(row[idxDcAwal]) : 0,
+      barcode: barcode.slice(0, 80),
+      plu: plu.slice(0, 80),
+      namaBarang: namaBarang.slice(0, 240),
+      alokasiDcAwal: idxDcAwal >= 0 ? Math.max(0, toNumberOrZero(row[idxDcAwal])) : 0,
       alokasiDcTambahan,
       alokasiIbt,
       out,
@@ -872,6 +914,7 @@ export function mergeStockItems(
     fisikByDate: { ...(item.fisikByDate || {}) },
   }));
 
+  const usedIds = new Set(nextItems.map((it) => it.id));
   let addedCount = 0;
   let updatedCount = 0;
   const nowIso = new Date().toISOString();
@@ -895,18 +938,27 @@ export function mergeStockItems(
     }
 
     if (idx < 0) {
-      const cleanCode = (incomingCode || '').trim().replace(/[^a-zA-Z0-9_-]/g, '_');
+      const cleanCode = (incomingCode || '')
+        .trim()
+        .replace(/[^a-zA-Z0-9_-]/g, '_')
+        .replace(/_+/g, '_')
+        .replace(/^_+|_+$/g, '')
+        .slice(0, 80);
       const baseId = cleanCode ? `sku-${cleanCode}` : `sku-${Date.now()}-${nextItems.length + 1}`;
       let safeNewId = baseId;
       let suffix = 2;
-      while (nextItems.some((it) => it.id === safeNewId)) {
+      while (usedIds.has(safeNewId)) {
         safeNewId = `${baseId}-${suffix}`;
         suffix += 1;
       }
+      usedIds.add(safeNewId);
       nextItems.push({
         ...incoming,
         id: safeNewId,
         no: nextItems.length + 1,
+        barcode: (incoming.barcode || '').slice(0, 80),
+        plu: (incoming.plu || '').slice(0, 80),
+        namaBarang: (incoming.namaBarang || 'ITEM').slice(0, 240),
         updatedAt: nowIso,
       });
       addedCount += 1;
