@@ -29,6 +29,8 @@ import {
   Lock,
   Unlock,
   MessageCircle,
+  ExternalLink,
+  Link2,
 } from 'lucide-react';
 import { buildShipmentWhatsAppUrl } from '../utils/shipmentShare';
 import { ShipmentQrLabelModal, ShipmentQrScannerModal } from './ShipmentQrTools';
@@ -96,6 +98,47 @@ const MAPS_API_KEY = import.meta.env.VITE_GOOGLE_MAPS_API_KEY || '';
 const DEFAULT_CENTER = { lat: -6.2088, lng: 106.8456 };
 const GEOFENCE_DEPARTURE_METERS = 150;
 const GEOFENCE_ARRIVAL_METERS = 150;
+
+function isValidLatLng(lat: number, lng: number): boolean {
+  return Number.isFinite(lat) && Number.isFinite(lng) && lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180;
+}
+
+function parseLatLngFromText(raw: string): { lat: number; lng: number } | null {
+  const input = raw.trim();
+  if (!input) return null;
+
+  const patterns: RegExp[] = [
+    // Direct pair: -6.2088, 106.8456 or -6.2088 106.8456
+    /^(-?\d{1,2}(?:\.\d+)?)\s*[,;\s]\s*(-?\d{1,3}(?:\.\d+)?)$/,
+    // Google Maps @lat,lng
+    /@(-?\d{1,2}\.\d+),(-?\d{1,3}\.\d+)/,
+    // Google Maps !3dlat!4dlng
+    /!3d(-?\d{1,2}\.\d+)!4d(-?\d{1,3}\.\d+)/,
+    // Query params: q=, ll=, query=, center=, destination=, origin=
+    /[?&](?:q|ll|query|center|destination|origin)=(-?\d{1,2}\.\d+)(?:%2C|,|\s+)(-?\d{1,3}\.\d+)/i,
+    // Fallback loose decimal pair anywhere in pasted text
+    /(-?\d{1,2}\.\d{3,})\s*[,;]\s*(-?\d{1,3}\.\d{3,})/,
+  ];
+
+  for (const re of patterns) {
+    const match = input.match(re);
+    if (!match) continue;
+    const lat = Number(match[1]);
+    const lng = Number(match[2]);
+    if (isValidLatLng(lat, lng)) {
+      return { lat, lng };
+    }
+  }
+  return null;
+}
+
+function buildGoogleMapsPinUrl(lat: number, lng: number): string {
+  return `https://www.google.com/maps/search/?api=1&query=${lat},${lng}`;
+}
+
+function buildGoogleMapsRouteLink(origin: PlacePoint, dest: PlacePoint): string {
+  return `https://www.google.com/maps/dir/?api=1&origin=${origin.lat},${origin.lng}&destination=${dest.lat},${dest.lng}&travelmode=driving`;
+}
 
 interface TransporterPanelProps {
   shipments: CourierShipment[];
@@ -625,6 +668,26 @@ const TransporterWorkspace: React.FC<TransporterPanelProps & { hasMapsKey: boole
   const [computedDurationMillis, setComputedDurationMillis] = useState<number | undefined>(undefined);
   const [isComputingRoute, setIsComputingRoute] = useState(false);
   const [locatingOrigin, setLocatingOrigin] = useState(false);
+  const [locatingDest, setLocatingDest] = useState(false);
+  const [mapsAuthFailed, setMapsAuthFailed] = useState(false);
+  const [originCoordInput, setOriginCoordInput] = useState('');
+  const [destCoordInput, setDestCoordInput] = useState('');
+  const [showOriginPinInput, setShowOriginPinInput] = useState(false);
+  const [showDestPinInput, setShowDestPinInput] = useState(false);
+  const canUseInteractiveMap = hasMapsKey && !mapsAuthFailed;
+
+  useEffect(() => {
+    if (!hasMapsKey) return;
+    const win = window as Window & { gm_authFailure?: () => void };
+    const prevHandler = win.gm_authFailure;
+    win.gm_authFailure = () => {
+      setMapsAuthFailed(true);
+      if (typeof prevHandler === 'function') prevHandler();
+    };
+    return () => {
+      win.gm_authFailure = prevHandler;
+    };
+  }, [hasMapsKey]);
 
   const [routeError, setRouteError] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
@@ -737,22 +800,82 @@ const TransporterWorkspace: React.FC<TransporterPanelProps & { hasMapsKey: boole
       (pos) => {
         const nextPlace: PlacePoint = {
           name: originText.trim() || 'Lokasi Saya Saat Ini',
-          address: `${pos.coords.latitude.toFixed(4)}, ${pos.coords.longitude.toFixed(4)}`,
+          address: `${pos.coords.latitude.toFixed(5)}, ${pos.coords.longitude.toFixed(5)}`,
           lat: pos.coords.latitude,
           lng: pos.coords.longitude,
         };
         setOriginPlace(nextPlace);
         if (!originText.trim()) setOriginText(nextPlace.name);
+        setOriginCoordInput(`${nextPlace.lat.toFixed(5)}, ${nextPlace.lng.toFixed(5)}`);
+        setShowOriginPinInput(false);
         setPreviewShipmentId(null);
         setMapPickMode(null);
         setLocatingOrigin(false);
       },
       () => {
-        setFormError('Gagal membaca lokasi perangkat. Silakan ketik alamat asal atau klik "Pilih di Peta".');
+        setFormError('Gagal membaca lokasi perangkat. Izinkan akses lokasi atau tempel koordinat / link Google Maps.');
         setLocatingOrigin(false);
       },
       { enableHighAccuracy: true, timeout: 10000 }
     );
+  };
+
+  const handleUseCurrentGpsAsDestination = () => {
+    if (!navigator.geolocation) {
+      setFormError('Browser tidak mendukung lokasi GPS.');
+      return;
+    }
+    setLocatingDest(true);
+    setFormError(null);
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const nextPlace: PlacePoint = {
+          name: destText.trim() || 'Lokasi Tujuan (GPS)',
+          address: `${pos.coords.latitude.toFixed(5)}, ${pos.coords.longitude.toFixed(5)}`,
+          lat: pos.coords.latitude,
+          lng: pos.coords.longitude,
+        };
+        setDestPlace(nextPlace);
+        if (!destText.trim()) setDestText(nextPlace.name);
+        setDestCoordInput(`${nextPlace.lat.toFixed(5)}, ${nextPlace.lng.toFixed(5)}`);
+        setShowDestPinInput(false);
+        setPreviewShipmentId(null);
+        setMapPickMode(null);
+        setLocatingDest(false);
+      },
+      () => {
+        setFormError('Gagal membaca lokasi perangkat. Izinkan akses lokasi atau tempel koordinat / link Google Maps.');
+        setLocatingDest(false);
+      },
+      { enableHighAccuracy: true, timeout: 10000 }
+    );
+  };
+
+  const handleApplyManualPin = (target: 'origin' | 'destination') => {
+    const raw = target === 'origin' ? originCoordInput : destCoordInput;
+    const parsed = parseLatLngFromText(raw);
+    if (!parsed) {
+      setFormError(
+        'Format pin tidak dikenali. Tempel koordinat seperti "-6.2088, 106.8456" atau link lengkap dari Google Maps.'
+      );
+      return;
+    }
+    const coordLabel = `${parsed.lat.toFixed(5)}, ${parsed.lng.toFixed(5)}`;
+    if (target === 'origin') {
+      const label = originText.trim() || `Pin Asal (${coordLabel})`;
+      setOriginPlace({ name: label, address: coordLabel, lat: parsed.lat, lng: parsed.lng });
+      if (!originText.trim()) setOriginText(label);
+      setOriginCoordInput(coordLabel);
+      setShowOriginPinInput(false);
+    } else {
+      const label = destText.trim() || `Pin Tujuan (${coordLabel})`;
+      setDestPlace({ name: label, address: coordLabel, lat: parsed.lat, lng: parsed.lng });
+      if (!destText.trim()) setDestText(label);
+      setDestCoordInput(coordLabel);
+      setShowDestPinInput(false);
+    }
+    setPreviewShipmentId(null);
+    setFormError(null);
   };
 
   const handleFormKmStartChange = (val: string) => {
@@ -994,6 +1117,10 @@ const TransporterWorkspace: React.FC<TransporterPanelProps & { hasMapsKey: boole
         setDestPlace(null);
         setOriginText('');
         setDestText('');
+        setOriginCoordInput('');
+        setDestCoordInput('');
+        setShowOriginPinInput(false);
+        setShowDestPinInput(false);
         setMapPickMode(null);
         setKmStartInput('');
         setKmEndInput('');
@@ -1550,12 +1677,12 @@ const TransporterWorkspace: React.FC<TransporterPanelProps & { hasMapsKey: boole
             </div>
           )}
 
-          {/* Origin & Destination via on-demand Places Text Search (New) or Map Pin Picker */}
-          <div>
-            <div className="flex items-center justify-between gap-2 mb-1.5">
+          {/* Origin & Destination via on-demand Places Text Search (New), Map Pin Picker, or Manual GPS/URL Pin */}
+          <div className="space-y-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <label className="text-xs font-medium text-slate-700">Asal</label>
-              {hasMapsKey && (
-                <div className="flex items-center gap-3">
+              <div className="flex flex-wrap items-center gap-3">
+                {canUseInteractiveMap ? (
                   <button
                     type="button"
                     onClick={() =>
@@ -1570,19 +1697,30 @@ const TransporterWorkspace: React.FC<TransporterPanelProps & { hasMapsKey: boole
                     <MapPin className="w-3 h-3" />
                     {mapPickMode === 'origin' ? 'Klik peta...' : 'Pilih di Peta'}
                   </button>
+                ) : (
                   <button
                     type="button"
-                    onClick={handleUseCurrentGpsAsOrigin}
-                    disabled={locatingOrigin}
-                    className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-700 hover:text-blue-900"
+                    onClick={() => setShowOriginPinInput((v) => !v)}
+                    className={`inline-flex items-center gap-1 text-[11px] font-medium transition-colors ${
+                      showOriginPinInput ? 'text-blue-800 underline' : 'text-slate-600 hover:text-slate-900'
+                    }`}
                   >
-                    <LocateFixed className="w-3 h-3" />
-                    {locatingOrigin ? 'Mencari...' : 'Lokasi Saya'}
+                    <Link2 className="w-3 h-3" />
+                    {showOriginPinInput ? 'Tutup Pin' : 'Pin Link / GPS'}
                   </button>
-                </div>
-              )}
+                )}
+                <button
+                  type="button"
+                  onClick={handleUseCurrentGpsAsOrigin}
+                  disabled={locatingOrigin}
+                  className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-700 hover:text-blue-900"
+                >
+                  <LocateFixed className="w-3 h-3" />
+                  {locatingOrigin ? 'Mencari...' : 'Lokasi Saya'}
+                </button>
+              </div>
             </div>
-            {hasMapsKey ? (
+            {canUseInteractiveMap ? (
               <PlaceSearchField
                 placeholder="Ketik alamat gudang / asal lalu klik Cari..."
                 textValue={originText}
@@ -1595,46 +1733,116 @@ const TransporterWorkspace: React.FC<TransporterPanelProps & { hasMapsKey: boole
                 onSelect={(place) => {
                   setOriginPlace(place);
                   setOriginText(place.name);
+                  setOriginCoordInput(`${place.lat.toFixed(5)}, ${place.lng.toFixed(5)}`);
                   setFormError(null);
                   setPreviewShipmentId(null);
                   setMapPickMode(null);
                 }}
                 onError={setFormError}
-                hasMapsKey={hasMapsKey}
+                hasMapsKey={canUseInteractiveMap}
               />
             ) : (
-              <input
-                type="text"
-                required
-                value={originText}
-                onChange={(e) => setOriginText(e.target.value)}
-                placeholder="Gudang Pusat / DC"
-                className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-blue-600"
-              />
+              <>
+                <input
+                  type="text"
+                  required
+                  value={originText}
+                  onChange={(e) => setOriginText(e.target.value)}
+                  placeholder="Gudang Pusat / DC"
+                  className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-blue-600"
+                />
+                {showOriginPinInput && (
+                  <div className="flex flex-col sm:flex-row gap-1.5 p-2 bg-slate-50 border border-slate-200 rounded-lg">
+                    <input
+                      type="text"
+                      value={originCoordInput}
+                      onChange={(e) => setOriginCoordInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          handleApplyManualPin('origin');
+                        }
+                      }}
+                      placeholder="Tempel koordinat (-6.2088, 106.8456) atau link Google Maps"
+                      className="flex-1 min-w-0 px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-md focus:outline-none focus:border-blue-600"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => handleApplyManualPin('origin')}
+                      className="px-3 py-1.5 text-xs font-medium text-white bg-slate-900 rounded-md hover:bg-slate-800 whitespace-nowrap shrink-0"
+                    >
+                      Pasang Pin
+                    </button>
+                  </div>
+                )}
+                {originPlace && (
+                  <div className="text-[11px] text-emerald-700 flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1 truncate">
+                      <CheckCircle2 className="w-3 h-3 shrink-0" />
+                      <span className="truncate font-mono">
+                        Pin Asal: {originPlace.lat.toFixed(5)}, {originPlace.lng.toFixed(5)}
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOriginPlace(null);
+                        setOriginCoordInput('');
+                      }}
+                      className="text-slate-400 hover:text-red-600 shrink-0"
+                      title="Hapus pin asal"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </div>
+                )}
+              </>
             )}
           </div>
 
-          <div>
-            <div className="flex items-center justify-between gap-2 mb-1.5">
+          <div className="space-y-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <label className="text-xs font-medium text-slate-700">Tujuan</label>
-              {hasMapsKey && (
+              <div className="flex flex-wrap items-center gap-3">
+                {canUseInteractiveMap ? (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setMapPickMode((m) => (m === 'destination' ? null : 'destination'))
+                    }
+                    className={`inline-flex items-center gap-1 text-[11px] font-medium transition-colors ${
+                      mapPickMode === 'destination'
+                        ? 'text-emerald-800 underline'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <MapPin className="w-3 h-3" />
+                    {mapPickMode === 'destination' ? 'Klik peta...' : 'Pilih di Peta'}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setShowDestPinInput((v) => !v)}
+                    className={`inline-flex items-center gap-1 text-[11px] font-medium transition-colors ${
+                      showDestPinInput ? 'text-emerald-800 underline' : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <Link2 className="w-3 h-3" />
+                    {showDestPinInput ? 'Tutup Pin' : 'Pin Link / GPS'}
+                  </button>
+                )}
                 <button
                   type="button"
-                  onClick={() =>
-                    setMapPickMode((m) => (m === 'destination' ? null : 'destination'))
-                  }
-                  className={`inline-flex items-center gap-1 text-[11px] font-medium transition-colors ${
-                    mapPickMode === 'destination'
-                      ? 'text-emerald-800 underline'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
+                  onClick={handleUseCurrentGpsAsDestination}
+                  disabled={locatingDest}
+                  className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-700 hover:text-emerald-900"
                 >
-                  <MapPin className="w-3 h-3" />
-                  {mapPickMode === 'destination' ? 'Klik peta...' : 'Pilih di Peta'}
+                  <LocateFixed className="w-3 h-3" />
+                  {locatingDest ? 'Mencari...' : 'Lokasi Saya'}
                 </button>
-              )}
+              </div>
             </div>
-            {hasMapsKey ? (
+            {canUseInteractiveMap ? (
               <PlaceSearchField
                 placeholder="Ketik alamat tujuan / event lalu klik Cari..."
                 textValue={destText}
@@ -1647,22 +1855,70 @@ const TransporterWorkspace: React.FC<TransporterPanelProps & { hasMapsKey: boole
                 onSelect={(place) => {
                   setDestPlace(place);
                   setDestText(place.name);
+                  setDestCoordInput(`${place.lat.toFixed(5)}, ${place.lng.toFixed(5)}`);
                   setFormError(null);
                   setPreviewShipmentId(null);
                   setMapPickMode(null);
                 }}
                 onError={setFormError}
-                hasMapsKey={hasMapsKey}
+                hasMapsKey={canUseInteractiveMap}
               />
             ) : (
-              <input
-                type="text"
-                required
-                value={destText}
-                onChange={(e) => setDestText(e.target.value)}
-                placeholder="Booth Event / Cabang"
-                className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-blue-600"
-              />
+              <>
+                <input
+                  type="text"
+                  required
+                  value={destText}
+                  onChange={(e) => setDestText(e.target.value)}
+                  placeholder="Booth Event / Cabang"
+                  className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-blue-600"
+                />
+                {showDestPinInput && (
+                  <div className="flex flex-col sm:flex-row gap-1.5 p-2 bg-slate-50 border border-slate-200 rounded-lg">
+                    <input
+                      type="text"
+                      value={destCoordInput}
+                      onChange={(e) => setDestCoordInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          handleApplyManualPin('destination');
+                        }
+                      }}
+                      placeholder="Tempel koordinat (-6.2250, 106.8000) atau link Google Maps"
+                      className="flex-1 min-w-0 px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-md focus:outline-none focus:border-blue-600"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => handleApplyManualPin('destination')}
+                      className="px-3 py-1.5 text-xs font-medium text-white bg-emerald-700 rounded-md hover:bg-emerald-800 whitespace-nowrap shrink-0"
+                    >
+                      Pasang Pin
+                    </button>
+                  </div>
+                )}
+                {destPlace && (
+                  <div className="text-[11px] text-emerald-700 flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1 truncate">
+                      <CheckCircle2 className="w-3 h-3 shrink-0" />
+                      <span className="truncate font-mono">
+                        Pin Tujuan: {destPlace.lat.toFixed(5)}, {destPlace.lng.toFixed(5)}
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDestPlace(null);
+                        setDestCoordInput('');
+                      }}
+                      className="text-slate-400 hover:text-red-600 shrink-0"
+                      title="Hapus pin tujuan"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </div>
+                )}
+              </>
             )}
           </div>
 
@@ -1806,8 +2062,8 @@ const TransporterWorkspace: React.FC<TransporterPanelProps & { hasMapsKey: boole
 
       {/* Right Column: Compact Maps Route Distance Preview + Shipment List */}
       <div className="lg:col-span-7 space-y-5">
-        {/* Compact Static Route Distance Map Preview (no live tracking) */}
-        {hasMapsKey && (
+        {/* Compact Route Distance Map Preview (or setup + GPS/link pin panel when Maps JS key is unavailable/blocked) */}
+        {canUseInteractiveMap ? (
           <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
             <div className="px-4 py-2.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs">
               <div className="flex items-center gap-1.5 font-medium text-slate-800 min-w-0">
@@ -1928,6 +2184,146 @@ const TransporterWorkspace: React.FC<TransporterPanelProps & { hasMapsKey: boole
                   </AdvancedMarker>
                 )}
               </GoogleMap>
+            </div>
+          </div>
+        ) : (
+          <div className="bg-white border border-amber-200 rounded-xl overflow-hidden">
+            <div className="px-4 py-3 bg-amber-50/80 border-b border-amber-200 flex items-start gap-2.5">
+              <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+              <div className="min-w-0 space-y-1 text-xs">
+                <div className="font-semibold text-amber-950">
+                  {mapsAuthFailed
+                    ? 'Google Maps Ditolak untuk Domain Ini'
+                    : 'Peta Interaktif Google Maps Belum Aktif di Deployment Ini'}
+                </div>
+                <p className="text-amber-900/90 leading-relaxed">
+                  {mapsAuthFailed ? (
+                    <>
+                      API key terdeteksi, tetapi dibatasi untuk domain ini. Tambahkan domain{' '}
+                      <span className="font-mono font-semibold break-all">
+                        {typeof window !== 'undefined' ? `${window.location.origin}/*` : 'https://eventappsguardian.vercel.app/*'}
+                      </span>{' '}
+                      ke daftar <strong>HTTP referrers</strong> pada API key Google Cloud Console.
+                    </>
+                  ) : (
+                    <>
+                      Tambahkan environment variable{' '}
+                      <span className="font-mono font-semibold">VITE_GOOGLE_MAPS_API_KEY</span> pada
+                      pengaturan <strong>Vercel → Settings → Environment Variables</strong>, daftarkan
+                      domain{' '}
+                      <span className="font-mono font-semibold break-all">
+                        {typeof window !== 'undefined' ? `${window.location.origin}/*` : 'https://eventappsguardian.vercel.app/*'}
+                      </span>{' '}
+                      di HTTP referrers Google Cloud Console, lalu lakukan <strong>Redeploy</strong>.
+                    </>
+                  )}
+                </p>
+              </div>
+            </div>
+
+            <div className="p-4 space-y-3 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 min-w-0">
+                  <div className="text-[11px] font-medium text-slate-500">Pin Asal</div>
+                  {originPlace ? (
+                    <div className="mt-1 space-y-1">
+                      <div className="font-medium text-slate-900 truncate">{originPlace.name}</div>
+                      <div className="font-mono text-[11px] text-emerald-700">
+                        {originPlace.lat.toFixed(5)}, {originPlace.lng.toFixed(5)}
+                      </div>
+                      <a
+                        href={buildGoogleMapsPinUrl(originPlace.lat, originPlace.lng)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-700 hover:underline"
+                      >
+                        Buka di Google Maps
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
+                    </div>
+                  ) : (
+                    <div className="mt-1 text-slate-500">
+                      Gunakan tombol <strong>Pin Link / GPS</strong> atau{' '}
+                      <strong>Lokasi Saya</strong> di kolom Asal.
+                    </div>
+                  )}
+                </div>
+
+                <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 min-w-0">
+                  <div className="text-[11px] font-medium text-slate-500">Pin Tujuan</div>
+                  {destPlace ? (
+                    <div className="mt-1 space-y-1">
+                      <div className="font-medium text-slate-900 truncate">{destPlace.name}</div>
+                      <div className="font-mono text-[11px] text-emerald-700">
+                        {destPlace.lat.toFixed(5)}, {destPlace.lng.toFixed(5)}
+                      </div>
+                      <a
+                        href={buildGoogleMapsPinUrl(destPlace.lat, destPlace.lng)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-700 hover:underline"
+                      >
+                        Buka di Google Maps
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
+                    </div>
+                  ) : (
+                    <div className="mt-1 text-slate-500">
+                      Gunakan tombol <strong>Pin Link / GPS</strong> atau{' '}
+                      <strong>Lokasi Saya</strong> di kolom Tujuan.
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {originPlace && destPlace && (
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200">
+                  <div className="text-slate-700">
+                    Estimasi garis lurus:{' '}
+                    <strong className="font-mono tabular-nums text-slate-900">
+                      {formatKm(
+                        haversineDistanceMeters(
+                          originPlace.lat,
+                          originPlace.lng,
+                          destPlace.lat,
+                          destPlace.lng
+                        ) / 1000
+                      )}{' '}
+                      km
+                    </strong>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const estKm = Number(
+                          (
+                            haversineDistanceMeters(
+                              originPlace.lat,
+                              originPlace.lng,
+                              destPlace.lat,
+                              destPlace.lng
+                            ) / 1000
+                          ).toFixed(1)
+                        );
+                        setDistanceKmInput(String(estKm));
+                      }}
+                      className="px-2.5 py-1 text-[11px] font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 whitespace-nowrap"
+                    >
+                      Pakai Estimasi KM
+                    </button>
+                    <a
+                      href={buildGoogleMapsRouteLink(originPlace, destPlace)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-white bg-blue-700 rounded-md hover:bg-blue-800 whitespace-nowrap"
+                    >
+                      Buka Rute Google Maps
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         )}
