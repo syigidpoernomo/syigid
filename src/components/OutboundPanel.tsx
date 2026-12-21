@@ -102,6 +102,7 @@ export const OutboundPanel: React.FC<OutboundPanelProps> = ({
   const [bulkOnlyAvailable, setBulkOnlyAvailable] = useState(true);
   const [bulkOnlySelected, setBulkOnlySelected] = useState(false);
   const [bulkQtyMap, setBulkQtyMap] = useState<Record<string, string>>({});
+  const [singleSearch, setSingleSearch] = useState('');
   const [lastBatchRecords, setLastBatchRecords] = useState<OutboundRecord[]>([]);
 
   const [recipient, setRecipient] = useState('');
@@ -153,6 +154,17 @@ export const OutboundPanel: React.FC<OutboundPanelProps> = ({
     () => computedItems.find((i) => i.id === selectedItemId),
     [computedItems, selectedItemId]
   );
+
+  const singleFilteredItems = useMemo(() => {
+    const q = singleSearch.trim().toLowerCase();
+    if (!q) return computedItems;
+    return computedItems.filter(
+      (item) =>
+        item.namaBarang.toLowerCase().includes(q) ||
+        item.barcode.toLowerCase().includes(q) ||
+        item.plu.toLowerCase().includes(q)
+    );
+  }, [computedItems, singleSearch]);
 
   const selectedBypassBooth = useMemo(
     () =>
@@ -637,7 +649,7 @@ export const OutboundPanel: React.FC<OutboundPanelProps> = ({
                     type="text"
                     value={bulkSearch}
                     onChange={(e) => setBulkSearch(e.target.value)}
-                    placeholder="Cari nama barang / PLU..."
+                    placeholder="Cari nama barang / Barcode / PLU..."
                     className="w-full pl-8 pr-7 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:bg-white focus:outline-none focus:border-blue-600"
                   />
                   {bulkSearch && (
@@ -756,14 +768,23 @@ export const OutboundPanel: React.FC<OutboundPanelProps> = ({
                               <div className="font-medium text-slate-900 leading-snug break-words">
                                 {item.namaBarang}
                               </div>
-                              <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-mono text-slate-500 mt-0.5">
-                                <span>{item.plu || item.barcode || 'SKU'}</span>
+                              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-mono text-slate-600 mt-0.5">
+                                <span>
+                                  Barcode:{' '}
+                                  <strong className="text-slate-900 font-semibold">
+                                    {item.barcode || '—'}
+                                  </strong>
+                                </span>
+                                <span aria-hidden="true" className="text-slate-300">
+                                  ·
+                                </span>
+                                <span>PLU: {item.plu || '—'}</span>
                                 <span
                                   className={`font-semibold ${
                                     item.sisa <= 0 ? 'text-red-600' : 'text-emerald-700'
                                   }`}
                                 >
-                                  Sisa: {item.sisa}
+                                  · Sisa: {item.sisa}
                                 </span>
                                 {bypassToBooth && outsideBooth && isChecked && (
                                   <span className="text-amber-800 font-sans font-medium">
@@ -868,10 +889,45 @@ export const OutboundPanel: React.FC<OutboundPanelProps> = ({
             </div>
           ) : (
             <>
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                  Pilih Barang (PLU / Barcode / Nama)
+              <div className="space-y-2">
+                <label className="block text-xs font-medium text-slate-700">
+                  Pilih Barang (Barcode / PLU / Nama)
                 </label>
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={singleSearch}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setSingleSearch(val);
+                      const cleaned = val.trim().toLowerCase();
+                      if (cleaned) {
+                        const exact = computedItems.find(
+                          (it) =>
+                            it.barcode.toLowerCase() === cleaned ||
+                            it.plu.toLowerCase() === cleaned
+                        );
+                        if (exact) {
+                          setSelectedItemId(exact.id);
+                          setAllowOverdraw(false);
+                        }
+                      }
+                    }}
+                    placeholder="Scan / cari Barcode, PLU, atau nama barang..."
+                    className="w-full pl-8 pr-7 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:bg-white focus:outline-none focus:border-blue-600"
+                  />
+                  {singleSearch && (
+                    <button
+                      type="button"
+                      onClick={() => setSingleSearch('')}
+                      aria-label="Hapus pencarian"
+                      className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  )}
+                </div>
                 <select
                   value={selectedItemId}
                   onChange={(e) => {
@@ -880,17 +936,38 @@ export const OutboundPanel: React.FC<OutboundPanelProps> = ({
                   }}
                   className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-blue-600"
                 >
-                  {computedItems.length === 0 && <option value="">Belum ada SKU di kartu stok</option>}
-                  {computedItems.map((item) => (
+                  {singleFilteredItems.length === 0 && (
+                    <option value="">Tidak ada barang yang cocok</option>
+                  )}
+                  {singleFilteredItems.map((item) => (
                     <option key={item.id} value={item.id}>
-                      [{item.plu || item.barcode || 'SKU'}] {item.namaBarang} — Sisa: {item.sisa}
+                      [{item.barcode || '—'}
+                      {item.plu ? ` · PLU ${item.plu}` : ''}] {item.namaBarang} — Sisa: {item.sisa}
                     </option>
                   ))}
                 </select>
               </div>
 
               {selectedItem && (
-                <div className="grid grid-cols-3 gap-2 bg-slate-50 border border-slate-200 rounded-lg p-3 text-xs">
+                <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 text-xs space-y-2.5">
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pb-2 border-b border-slate-200 font-mono text-[11px] text-slate-600">
+                    <span>
+                      Barcode:{' '}
+                      <strong className="text-slate-900 font-semibold">
+                        {selectedItem.barcode || '—'}
+                      </strong>
+                    </span>
+                    <span aria-hidden="true" className="text-slate-300">
+                      ·
+                    </span>
+                    <span>
+                      PLU:{' '}
+                      <strong className="text-slate-900 font-semibold">
+                        {selectedItem.plu || '—'}
+                      </strong>
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-2">
                   <div>
                     <div className="text-slate-500">Total Masuk</div>
                     <div className="font-mono font-semibold text-slate-900 tabular-nums mt-0.5">
@@ -912,6 +989,7 @@ export const OutboundPanel: React.FC<OutboundPanelProps> = ({
                     >
                       {selectedItem.sisa} pcs
                     </div>
+                  </div>
                   </div>
                 </div>
               )}
@@ -1185,7 +1263,7 @@ export const OutboundPanel: React.FC<OutboundPanelProps> = ({
                 type="text"
                 value={historyQuery}
                 onChange={(e) => setHistoryQuery(e.target.value)}
-                placeholder="Cari referensi / penerima..."
+                placeholder="Cari barang / Barcode / PLU / ref..."
                 className="w-full pl-8 pr-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:bg-white focus:outline-none focus:border-blue-600"
               />
             </div>
@@ -1278,8 +1356,8 @@ export const OutboundPanel: React.FC<OutboundPanelProps> = ({
                       </td>
                       <td className="py-3 px-3 align-top">
                         <div className="font-medium text-slate-900">{rec.namaBarang}</div>
-                        <div className="text-[11px] font-mono text-slate-500 mt-0.5">
-                          PLU {rec.plu || '—'} · {rec.barcode || '—'}
+                        <div className="text-[11px] font-mono text-slate-600 mt-0.5">
+                          Barcode: <strong className="font-semibold text-slate-800">{rec.barcode || '—'}</strong> · PLU: {rec.plu || '—'}
                         </div>
                       </td>
                       <td className="py-3 px-3 align-top text-right font-mono tabular-nums font-semibold text-amber-800 whitespace-nowrap">

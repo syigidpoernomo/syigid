@@ -569,34 +569,40 @@ export const StorageEventPanel: React.FC<StorageEventPanelProps> = ({
   // - sisaQty: available stock in Storage Event
   // - usedQty: max(0, receivedQty - sisaQty)
   const { skuRows, fisikByDateByRowId } = useMemo(() => {
-    const rows: EventSkuRow[] = scopedCatalogOptions.map((c) => ({
-      ...c,
-      inTransitQty: 0,
-      inTransitToBoothQty: 0,
-      receivedQty: 0,
-      distributedToBoothQty: 0,
-      sisaQty: 0,
-      usedQty: 0,
-    }));
+    const rows: EventSkuRow[] = [];
+
+    const catalogById = new Map<string, CatalogSkuOption>();
+    const catalogByPlu = new Map<string, CatalogSkuOption>();
+    const catalogByBarcode = new Map<string, CatalogSkuOption>();
+    const catalogByName = new Map<string, CatalogSkuOption>();
+    for (const c of scopedCatalogOptions) {
+      catalogById.set(c.id, c);
+      if (normKey(c.plu)) catalogByPlu.set(normKey(c.plu), c);
+      if (normKey(c.barcode)) catalogByBarcode.set(normKey(c.barcode), c);
+      if (normKey(c.namaBarang)) catalogByName.set(normKey(c.namaBarang), c);
+    }
 
     const byId = new Map<string, EventSkuRow>();
     const byPlu = new Map<string, EventSkuRow>();
     const byBarcode = new Map<string, EventSkuRow>();
     const byName = new Map<string, EventSkuRow>();
 
-    for (const r of rows) {
+    const registerRow = (r: EventSkuRow) => {
       byId.set(r.id, r);
       if (normKey(r.plu)) byPlu.set(normKey(r.plu), r);
       if (normKey(r.barcode)) byBarcode.set(normKey(r.barcode), r);
       if (normKey(r.namaBarang)) byName.set(normKey(r.namaBarang), r);
-    }
+    };
 
-    const resolveRow = (line: {
-      itemId?: string;
-      barcode?: string;
-      plu?: string;
-      namaBarang?: string;
-    }): EventSkuRow | undefined => {
+    const resolveOrCreateRow = (
+      line: {
+        itemId?: string;
+        barcode?: string;
+        plu?: string;
+        namaBarang?: string;
+      },
+      allowCreate = true
+    ): EventSkuRow | undefined => {
       if (line.itemId && byId.has(line.itemId)) return byId.get(line.itemId);
       if (normKey(line.plu) && byPlu.has(normKey(line.plu))) return byPlu.get(normKey(line.plu));
       if (normKey(line.barcode) && byBarcode.has(normKey(line.barcode))) {
@@ -605,7 +611,43 @@ export const StorageEventPanel: React.FC<StorageEventPanelProps> = ({
       if (normKey(line.namaBarang) && byName.has(normKey(line.namaBarang))) {
         return byName.get(normKey(line.namaBarang));
       }
-      return undefined;
+      if (!allowCreate) return undefined;
+
+      const catalogMatch =
+        (line.itemId && catalogById.get(line.itemId)) ||
+        (normKey(line.plu) ? catalogByPlu.get(normKey(line.plu)) : undefined) ||
+        (normKey(line.barcode) ? catalogByBarcode.get(normKey(line.barcode)) : undefined) ||
+        (normKey(line.namaBarang) ? catalogByName.get(normKey(line.namaBarang)) : undefined);
+
+      if (activeEventBoothAllowedSet) {
+        const checkId = catalogMatch?.id || line.itemId;
+        if (checkId && !activeEventBoothAllowedSet.has(checkId)) return undefined;
+        if (!checkId && !catalogMatch) return undefined;
+      }
+
+      const rowId =
+        catalogMatch?.id ||
+        line.itemId ||
+        (normKey(line.plu) ? `plu-${normKey(line.plu)}` : '') ||
+        (normKey(line.barcode) ? `bc-${normKey(line.barcode)}` : '') ||
+        (normKey(line.namaBarang) ? `nm-${normKey(line.namaBarang)}` : '');
+      if (!rowId) return undefined;
+
+      const newRow: EventSkuRow = {
+        id: rowId,
+        barcode: catalogMatch?.barcode || line.barcode || '',
+        plu: catalogMatch?.plu || line.plu || '',
+        namaBarang: catalogMatch?.namaBarang || line.namaBarang || 'Item Tanpa Nama',
+        inTransitQty: 0,
+        inTransitToBoothQty: 0,
+        receivedQty: 0,
+        distributedToBoothQty: 0,
+        sisaQty: 0,
+        usedQty: 0,
+      };
+      rows.push(newRow);
+      registerRow(newRow);
+      return newRow;
     };
 
     const latestOpnameByRowId = new Map<
@@ -621,7 +663,7 @@ export const StorageEventPanel: React.FC<StorageEventPanelProps> = ({
 
     for (const session of sortedOpnames) {
       for (const line of session.lines || []) {
-        const target = resolveRow(line);
+        const target = resolveOrCreateRow(line, true);
         if (!target) continue;
         const fisikVal = Math.max(0, Math.round(Number(line.fisik) || 0));
         if (!latestOpnameByRowId.has(target.id)) {
@@ -651,7 +693,7 @@ export const StorageEventPanel: React.FC<StorageEventPanelProps> = ({
       for (const item of s.itemsSummary || []) {
         const qty = Math.max(0, Math.round(Number(item.qty) || 0));
         if (qty <= 0) continue;
-        const target = resolveRow(item);
+        const target = resolveOrCreateRow(item, true);
         if (target) {
           target.inTransitQty += qty;
         }
@@ -661,7 +703,7 @@ export const StorageEventPanel: React.FC<StorageEventPanelProps> = ({
       for (const o of pendingDirectOutbounds) {
         const qty = Math.max(0, Math.round(Number(o.qty) || 0));
         if (qty <= 0) continue;
-        const target = resolveRow(o);
+        const target = resolveOrCreateRow(o, true);
         if (target) {
           target.inTransitQty += qty;
         }
@@ -675,7 +717,7 @@ export const StorageEventPanel: React.FC<StorageEventPanelProps> = ({
       for (const line of receipt.items || []) {
         const qty = Math.max(0, Math.round(Number(line.qtyReceived) || 0));
         if (qty <= 0) continue;
-        const target = resolveRow(line);
+        const target = resolveOrCreateRow(line, true);
         if (target) {
           target.receivedQty += qty;
           if (!target.lastReceivedAt || receipt.receivedAt > target.lastReceivedAt) {
@@ -699,7 +741,7 @@ export const StorageEventPanel: React.FC<StorageEventPanelProps> = ({
       for (const line of br.items || []) {
         const qty = Math.max(0, Math.round(Number(line.qtyReceived) || 0));
         if (qty <= 0) continue;
-        const target = resolveRow(line);
+        const target = resolveOrCreateRow(line, true);
         if (target) {
           target.distributedToBoothQty += qty;
           const latestOp = latestOpnameByRowId.get(target.id);
@@ -728,12 +770,15 @@ export const StorageEventPanel: React.FC<StorageEventPanelProps> = ({
           Math.round((Number(line.qtySent) || 0) - (Number(line.qtyReceived) || 0))
         );
         if (remaining <= 0) continue;
-        const target = resolveRow({
-          itemId: line.productId,
-          barcode: line.barcode,
-          plu: line.plu,
-          namaBarang: line.namaBarang,
-        });
+        const target = resolveOrCreateRow(
+          {
+            itemId: line.productId,
+            barcode: line.barcode,
+            plu: line.plu,
+            namaBarang: line.namaBarang,
+          },
+          true
+        );
         if (target) {
           target.inTransitToBoothQty += remaining;
           const latestOp = latestOpnameByRowId.get(target.id);
@@ -768,9 +813,19 @@ export const StorageEventPanel: React.FC<StorageEventPanelProps> = ({
       }
     }
 
+    rows.sort((a, b) =>
+      (a.namaBarang || '')
+        .trim()
+        .localeCompare((b.namaBarang || '').trim(), 'id-ID', {
+          sensitivity: 'base',
+          numeric: true,
+        })
+    );
+
     return { skuRows: rows, fisikByDateByRowId: dateMap };
   }, [
     scopedCatalogOptions,
+    activeEventBoothAllowedSet,
     incomingShipments,
     pendingDirectOutbounds,
     shippingEnabled,
@@ -1797,7 +1852,7 @@ export const StorageEventPanel: React.FC<StorageEventPanelProps> = ({
         <div className="bg-white border border-slate-200 rounded-xl px-5 py-4">
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-medium text-slate-500">
-              {selectedEventBooth ? `SKU Event · ${selectedEventBooth.name}` : 'Total SKU (Sinkron Toko)'}
+              {selectedEventBooth ? `SKU Event · ${selectedEventBooth.name}` : 'Total SKU di Event'}
             </span>
             <Boxes className="w-4 h-4 text-slate-400" />
           </div>
@@ -2353,8 +2408,9 @@ export const StorageEventPanel: React.FC<StorageEventPanelProps> = ({
             {/* Sync Info Strip */}
             <div className="px-4 py-2 bg-slate-50/70 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
               <span>
-                Daftar SKU sama dengan <strong>Storage Toko</strong>.{' '}
-                <strong>Total Diterima</strong> terisi dari konfirmasi Transporter, dan{' '}
+                Tabel memakai template yang sama dan hanya menampilkan barang yang{' '}
+                <strong>dikirim / diterima dari Storage Toko</strong>.{' '}
+                <strong>Total Diterima</strong> terisi dari konfirmasi penerimaan, dan{' '}
                 <strong>Sisa Stok Event</strong> diperbarui dari menu{' '}
                 <button
                   type="button"
@@ -2375,12 +2431,13 @@ export const StorageEventPanel: React.FC<StorageEventPanelProps> = ({
                 <Info className="w-8 h-8 text-slate-300 mx-auto" />
                 <div className="text-sm font-medium text-slate-800">
                   {skuRows.length === 0
-                    ? 'Belum ada data SKU dari Storage Toko'
+                    ? 'Belum ada barang yang dikirim ke Storage Event'
                     : 'Tidak ada SKU yang cocok dengan pencarian atau filter'}
                 </div>
                 <p className="text-xs text-slate-500 max-w-md mx-auto">
-                  Tambahkan atau impor data barang di Storage Toko / Dashboard agar daftar SKU
-                  otomatis muncul di Storage Event.
+                  {skuRows.length === 0
+                    ? 'Storage Event tidak lagi menyinkronkan semua SKU dari Dashboard / Storage Toko. Barang akan otomatis muncul di template ini begitu ada pengiriman dari Storage Toko atau hasil opname Storage Event.'
+                    : 'Ubah kata kunci pencarian atau pilih filter lain untuk menampilkan barang.'}
                 </p>
                 {skuRows.length > 0 && (
                   <button

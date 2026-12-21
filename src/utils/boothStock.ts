@@ -66,42 +66,62 @@ export function computeBoothStockRows({
       ? new Set(booths.map((b) => b.id))
       : new Set([scopeBoothId]);
 
-  const rows: BoothSkuRow[] = catalogOptions.map((c) => ({
-    ...c,
-    inTransitQty: 0,
-    receivedTokoQty: 0,
-    receivedEventQty: 0,
-    totalReceivedQty: 0,
-    soldQty: 0,
-    opnameVarianceQty: 0,
-    usedQty: 0,
-    sisaQty: 0,
-    tokoAvailable: tokoAvailableByItemId[c.id] ?? 0,
-    eventAvailable: eventRemainingByItemId[c.id] ?? 0,
-    dashboardSales: Math.max(0, Math.round(dashboardSalesByItemId[c.id] ?? 0)),
-  }));
+  const rows: BoothSkuRow[] = includeAllCatalogRows
+    ? catalogOptions.map((c) => ({
+        ...c,
+        inTransitQty: 0,
+        receivedTokoQty: 0,
+        receivedEventQty: 0,
+        totalReceivedQty: 0,
+        soldQty: 0,
+        opnameVarianceQty: 0,
+        usedQty: 0,
+        sisaQty: 0,
+        tokoAvailable: tokoAvailableByItemId[c.id] ?? 0,
+        eventAvailable: eventRemainingByItemId[c.id] ?? 0,
+        dashboardSales: Math.max(0, Math.round(dashboardSalesByItemId[c.id] ?? 0)),
+      }))
+    : [];
+
+  const catalogById = new Map<string, CatalogSkuOption>();
+  const catalogByPlu = new Map<string, CatalogSkuOption>();
+  const catalogByBarcode = new Map<string, CatalogSkuOption>();
+  const catalogByName = new Map<string, CatalogSkuOption>();
+  for (const c of catalogOptions) {
+    catalogById.set(c.id, c);
+    if (normKey(c.plu)) catalogByPlu.set(normKey(c.plu), c);
+    if (normKey(c.barcode)) catalogByBarcode.set(normKey(c.barcode), c);
+    if (normKey(c.namaBarang)) catalogByName.set(normKey(c.namaBarang), c);
+  }
 
   const byId = new Map<string, BoothSkuRow>();
   const byPlu = new Map<string, BoothSkuRow>();
   const byBarcode = new Map<string, BoothSkuRow>();
   const byName = new Map<string, BoothSkuRow>();
 
-  for (const r of rows) {
+  const registerRow = (r: BoothSkuRow) => {
     byId.set(r.id, r);
     if (normKey(r.plu)) byPlu.set(normKey(r.plu), r);
     if (normKey(r.barcode)) byBarcode.set(normKey(r.barcode), r);
     if (normKey(r.namaBarang)) byName.set(normKey(r.namaBarang), r);
+  };
+
+  for (const r of rows) {
+    registerRow(r);
   }
 
-  const resolveRow = (line: {
-    itemId?: string;
-    productId?: string;
-    barcode?: string;
-    plu?: string;
-    namaBarang?: string;
-  }): BoothSkuRow | undefined => {
-    const id = line.itemId || line.productId;
-    if (id && byId.has(id)) return byId.get(id);
+  const resolveRow = (
+    line: {
+      itemId?: string;
+      productId?: string;
+      barcode?: string;
+      plu?: string;
+      namaBarang?: string;
+    },
+    createIfMissing = true
+  ): BoothSkuRow | undefined => {
+    const rawId = line.itemId || line.productId;
+    if (rawId && byId.has(rawId)) return byId.get(rawId);
     if (normKey(line.plu) && byPlu.has(normKey(line.plu))) {
       return byPlu.get(normKey(line.plu));
     }
@@ -111,7 +131,43 @@ export function computeBoothStockRows({
     if (normKey(line.namaBarang) && byName.has(normKey(line.namaBarang))) {
       return byName.get(normKey(line.namaBarang));
     }
-    return undefined;
+
+    if (!createIfMissing) return undefined;
+
+    const catalogMatch =
+      (rawId && catalogById.get(rawId)) ||
+      (normKey(line.plu) ? catalogByPlu.get(normKey(line.plu)) : undefined) ||
+      (normKey(line.barcode) ? catalogByBarcode.get(normKey(line.barcode)) : undefined) ||
+      (normKey(line.namaBarang) ? catalogByName.get(normKey(line.namaBarang)) : undefined);
+
+    const rowId =
+      catalogMatch?.id ||
+      rawId ||
+      (normKey(line.plu) ? `plu-${normKey(line.plu)}` : '') ||
+      (normKey(line.barcode) ? `bc-${normKey(line.barcode)}` : '') ||
+      (normKey(line.namaBarang) ? `nm-${normKey(line.namaBarang)}` : '');
+    if (!rowId) return undefined;
+
+    const newRow: BoothSkuRow = {
+      id: rowId,
+      barcode: catalogMatch?.barcode || line.barcode || '',
+      plu: catalogMatch?.plu || line.plu || '',
+      namaBarang: catalogMatch?.namaBarang || line.namaBarang || 'Item Tanpa Nama',
+      inTransitQty: 0,
+      receivedTokoQty: 0,
+      receivedEventQty: 0,
+      totalReceivedQty: 0,
+      soldQty: 0,
+      opnameVarianceQty: 0,
+      usedQty: 0,
+      sisaQty: 0,
+      tokoAvailable: tokoAvailableByItemId[rowId] ?? 0,
+      eventAvailable: eventRemainingByItemId[rowId] ?? 0,
+      dashboardSales: Math.max(0, Math.round(dashboardSalesByItemId[rowId] ?? 0)),
+    };
+    rows.push(newRow);
+    registerRow(newRow);
+    return newRow;
   };
 
   // Sort opnames newest first across ALL booths so multi-booth Dashboard sales allocation stays consistent
@@ -139,7 +195,7 @@ export function computeBoothStockRows({
   for (const s of sortedOpnames) {
     const bKey = s.boothId || '__default__';
     for (const l of s.lines || []) {
-      const target = resolveRow(l);
+      const target = resolveRow(l, true);
       if (!target) continue;
       const mapKey = `${bKey}::${target.id}`;
       if (latestPerBoothRow.has(mapKey)) continue;
@@ -167,7 +223,7 @@ export function computeBoothStockRows({
     for (const line of r.items || []) {
       const qty = Math.max(0, Math.round(Number(line.qtyReceived) || 0));
       if (qty <= 0) continue;
-      const target = resolveRow(line);
+      const target = resolveRow(line, inScope || includeAllCatalogRows);
       if (!target) continue;
 
       if (inScope) {
@@ -196,7 +252,7 @@ export function computeBoothStockRows({
   for (const s of salesRecords) {
     const qty = Math.max(0, Math.round(Number(s.qty) || 0));
     if (qty <= 0) continue;
-    const target = resolveRow(s);
+    const target = resolveRow(s, false);
     if (!target) continue;
     const arr = salesTimestampsByRowId.get(target.id) || [];
     arr.push({ createdAt: s.createdAt, qty });
@@ -207,7 +263,7 @@ export function computeBoothStockRows({
   for (const o of pendingOutboundsToBooth) {
     const bId = o.targetBoothId || '';
     if (scopeBoothId !== 'ALL' && bId && bId !== scopeBoothId) continue;
-    const target = resolveRow(o);
+    const target = resolveRow(o, true);
     if (target) target.inTransitQty += Math.max(0, Math.round(o.qty));
   }
 
@@ -215,7 +271,7 @@ export function computeBoothStockRows({
     const bId = s.targetBoothId || '';
     if (scopeBoothId !== 'ALL' && bId && bId !== scopeBoothId) continue;
     for (const line of s.itemsSummary || []) {
-      const target = resolveRow(line);
+      const target = resolveRow(line, true);
       if (target) target.inTransitQty += Math.max(0, Math.round(line.qty));
     }
   }
@@ -223,15 +279,16 @@ export function computeBoothStockRows({
   for (const t of pendingCloudTransfers) {
     if (scopeBoothId !== 'ALL' && t.toLocationId !== scopeBoothId) continue;
     for (const line of t.items || []) {
-      const target = resolveRow(line);
+      const remaining = Math.max(0, Math.round(line.qtySent - line.qtyReceived));
+      if (remaining <= 0) continue;
+      const target = resolveRow(line, true);
       if (target) {
-        const remaining = Math.max(0, Math.round(line.qtySent - line.qtyReceived));
         target.inTransitQty += remaining;
       }
     }
   }
 
-  // Build per-booth SKU allowlists (null = all Dashboard SKUs allowed)
+  // Build per-booth SKU allowlists (null = all Booth SKUs allowed)
   const boothAllowedSetById = new Map<string, Set<string> | null>();
   for (const b of booths) {
     boothAllowedSetById.set(
@@ -320,41 +377,26 @@ export function computeBoothStockRows({
     row.lastOpnameBy = latestBy;
   }
 
+  rows.sort((a, b) =>
+    (a.namaBarang || '')
+      .trim()
+      .localeCompare((b.namaBarang || '').trim(), 'id-ID', {
+        sensitivity: 'base',
+        numeric: true,
+      })
+  );
+
   if (includeAllCatalogRows) {
     return rows;
   }
 
-  if (scopeBoothId !== 'ALL') {
-    const allowedSet = boothAllowedSetById.get(scopeBoothId) ?? null;
-    if (allowedSet !== null) {
-      return rows.filter(
-        (r) =>
-          allowedSet.has(r.id) ||
-          r.inTransitQty > 0 ||
-          r.totalReceivedQty > 0 ||
-          r.sisaQty !== 0 ||
-          r.lastOpnameDate !== undefined
-      );
-    }
-    return rows;
-  }
-
-  // ALL view: if every booth has a custom SKU list, filter to the union (+ any active stock)
-  const hasUnrestrictedBooth = booths.some((b) => !Array.isArray(b.allowedItemIds));
-  if (!hasUnrestrictedBooth && booths.length > 0) {
-    const unionSet = new Set<string>();
-    for (const b of booths) {
-      for (const id of b.allowedItemIds || []) unionSet.add(id);
-    }
-    return rows.filter(
-      (r) =>
-        unionSet.has(r.id) ||
-        r.inTransitQty > 0 ||
-        r.totalReceivedQty > 0 ||
-        r.sisaQty !== 0 ||
-        r.lastOpnameDate !== undefined
-    );
-  }
-
-  return rows;
+  // Strictly show only items that have actual Booth activity (sent, received, or opnamed)
+  return rows.filter(
+    (r) =>
+      r.inTransitQty > 0 ||
+      r.totalReceivedQty > 0 ||
+      r.sisaQty !== 0 ||
+      r.soldQty > 0 ||
+      r.lastOpnameDate !== undefined
+  );
 }

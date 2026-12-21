@@ -76,6 +76,7 @@ import { StorageTokoPanel } from './components/StorageTokoPanel';
 import { StorageEventPanel } from './components/StorageEventPanel';
 import { StorageBoothPanel } from './components/StorageBoothPanel';
 import { JastiperKeepPanel } from './components/JastiperKeepPanel';
+import { LobbyScreen } from './components/LobbyScreen';
 import {
   EventWhitewashPanel,
   type EventWhitewashOptions,
@@ -360,6 +361,7 @@ export default function App() {
   // Firebase Real-Time Auth + Role Mode State
   const [authReady, setAuthReady] = useState(false);
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [allowLocalWithoutLogin, setAllowLocalWithoutLogin] = useState(false);
   const [signingIn, setSigningIn] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
@@ -1494,6 +1496,7 @@ export default function App() {
       await signOut(auth);
       setPreviewRole(null);
       setPreviewBoothId(null);
+      setAllowLocalWithoutLogin(false);
       setActiveTab('sheet');
     } catch (err) {
       console.error('Sign out error:', err);
@@ -5196,6 +5199,55 @@ export default function App() {
       )}
     </div>
   );
+
+  if (!authReady) {
+    return (
+      <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col items-center justify-center gap-3 px-4">
+        <div
+          className="text-xl font-bold tracking-tight text-slate-900"
+          style={{ fontFamily: "'Plus Jakarta Sans', sans-serif" }}
+        >
+          EventApp
+        </div>
+        <div className="w-5 h-5 border-2 border-slate-300 border-t-slate-900 rounded-full animate-spin" />
+        <p className="text-xs text-slate-500">Menyiapkan ruang kerja...</p>
+      </div>
+    );
+  }
+
+  if ((!firebaseUser && !allowLocalWithoutLogin) || isPendingRole) {
+    return (
+      <>
+        {mapsQuotaExceeded && (
+          <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm">
+            <span>
+              Google Maps Platform quota reached. If you are the app owner, visit{' '}
+              <a
+                href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="underline font-semibold text-amber-950 hover:text-amber-800"
+              >
+                maps developer site
+              </a>{' '}
+              for instructions to update your account.
+            </span>
+          </div>
+        )}
+        <LobbyScreen
+          isSignedIn={Boolean(firebaseUser)}
+          signingIn={signingIn}
+          isPendingRole={isPendingRole}
+          userProfile={userProfile}
+          authError={authError}
+          eventName={dateConfig.eventName}
+          onSignIn={() => void handleGoogleSignIn()}
+          onSignOut={() => void handleGoogleSignOut()}
+          onContinueLocal={!firebaseUser ? () => setAllowLocalWithoutLogin(true) : undefined}
+        />
+      </>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col">

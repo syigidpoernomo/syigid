@@ -1825,7 +1825,7 @@ export const StorageBoothPanel: React.FC<StorageBoothPanelProps> = ({
             <span className="text-xs font-medium text-slate-500">
               {selectedBoothObj?.allowedItemIds
                 ? 'SKU Khusus Booth Ini'
-                : 'Total SKU (Sinkron Dashboard)'}
+                : 'Total SKU di Booth'}
             </span>
             <Boxes className="w-4 h-4 text-slate-400" />
           </div>
@@ -2320,11 +2320,10 @@ export const StorageBoothPanel: React.FC<StorageBoothPanelProps> = ({
 
             <div className="px-4 py-2 bg-slate-50/70 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
               <span>
-                Daftar SKU tersinkron otomatis dari <strong>Dashboard</strong> ({stats.skuCount}{' '}
-                SKU). Penerimaan dari <strong>Storage Toko</strong> /{' '}
-                <strong>Storage Event</strong> menambah stok, dan penjualan dari{' '}
-                <strong>Dashboard / Template Penjualan</strong> otomatis difilter ke SKU yang
-                dijual di Booth ini (bersama <strong>Stok Harian</strong>) untuk mengurangi sisa stok.
+                Tabel memakai template yang sama dan hanya menampilkan barang yang{' '}
+                <strong>dikirim / diterima</strong> di Booth ini ({stats.skuCount} SKU). Penerimaan
+                dari <strong>Storage Toko</strong> / <strong>Storage Event</strong> menambah stok,
+                dan penjualan atau <strong>Stok Harian</strong> mengurangi sisa stok Booth.
               </span>
               <span className="font-mono tabular-nums text-slate-500">
                 Menampilkan {filteredRows.length} dari {skuRows.length} SKU
@@ -2332,11 +2331,18 @@ export const StorageBoothPanel: React.FC<StorageBoothPanelProps> = ({
             </div>
 
             {filteredRows.length === 0 ? (
-              <div className="p-10 text-center space-y-2">
-                <Info className="w-7 h-7 text-slate-300 mx-auto" />
+              <div className="p-12 text-center space-y-3">
+                <Info className="w-8 h-8 text-slate-300 mx-auto" />
                 <div className="text-sm font-medium text-slate-800">
-                  Tidak ada SKU yang cocok dengan pencarian atau filter
+                  {skuRows.length === 0
+                    ? 'Belum ada barang yang dikirim ke Storage Booth'
+                    : 'Tidak ada SKU yang cocok dengan pencarian atau filter'}
                 </div>
+                <p className="text-xs text-slate-500 max-w-md mx-auto">
+                  {skuRows.length === 0
+                    ? 'Storage Booth tidak lagi menyinkronkan semua SKU dari Dashboard / Storage Toko. Barang akan otomatis muncul di template ini begitu ada pengiriman dari Storage Toko atau Storage Event.'
+                    : 'Ubah kata kunci pencarian atau pilih filter lain untuk menampilkan barang.'}
+                </p>
               </div>
             ) : (
               <>
