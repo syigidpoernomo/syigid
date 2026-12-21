@@ -28,7 +28,9 @@ import {
   Flag,
   Lock,
   Unlock,
+  MessageCircle,
 } from 'lucide-react';
+import { buildShipmentWhatsAppUrl } from '../utils/shipmentShare';
 import { ShipmentQrLabelModal, ShipmentQrScannerModal } from './ShipmentQrTools';
 import {
   StorageEventReceiptModal,
@@ -949,7 +951,9 @@ const TransporterWorkspace: React.FC<TransporterPanelProps & { hasMapsKey: boole
         { label: 'Jenis Tugas', value: getTaskTypeMeta(taskType).label },
         { label: 'Transporter / Kendaraan', value: `${newShipment.courierName} · ${newShipment.vehicleLabel}`, emphasis: true },
         ...(newShipment.taskNote ? [{ label: 'Keterangan / Penumpang', value: newShipment.taskNote }] : []),
-        { label: 'Rute Storage', value: `${storageLabel(sourceStorage)} → ${storageLabel(destinationStorage)}` },
+        ...(taskType === 'KIRIM_BARANG'
+          ? [{ label: 'Rute Storage', value: `${storageLabel(sourceStorage)} → ${storageLabel(destinationStorage)}` }]
+          : []),
         { label: 'Asal', value: finalOrigin.name },
         { label: 'Tujuan', value: finalDest.name },
         {
@@ -1473,51 +1477,53 @@ const TransporterWorkspace: React.FC<TransporterPanelProps & { hasMapsKey: boole
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                Asal Storage Pengirim
-              </label>
-              <select
-                value={sourceStorage}
-                onChange={(e) => {
-                  const nextSrc = e.target.value as 'STORAGE_TOKO' | 'STORAGE_EVENT';
-                  setSourceStorage(nextSrc);
-                  if (nextSrc === 'STORAGE_EVENT') {
-                    setDestinationStorage('STORAGE_BOOTH');
-                    if (!originText.trim()) setOriginText('Storage Event');
+          {taskType === 'KIRIM_BARANG' && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                  Asal Storage Pengirim
+                </label>
+                <select
+                  value={sourceStorage}
+                  onChange={(e) => {
+                    const nextSrc = e.target.value as 'STORAGE_TOKO' | 'STORAGE_EVENT';
+                    setSourceStorage(nextSrc);
+                    if (nextSrc === 'STORAGE_EVENT') {
+                      setDestinationStorage('STORAGE_BOOTH');
+                      if (!originText.trim()) setOriginText('Storage Event');
+                    }
+                  }}
+                  className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-blue-600"
+                >
+                  <option value="STORAGE_TOKO">Storage Toko (Gudang Pusat)</option>
+                  <option value="STORAGE_EVENT">Storage Event</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                  Tujuan Storage Penerima
+                </label>
+                <select
+                  value={destinationStorage}
+                  onChange={(e) =>
+                    setDestinationStorage(e.target.value as ShipmentDestinationType)
                   }
-                }}
-                className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-blue-600"
-              >
-                <option value="STORAGE_TOKO">Storage Toko (Gudang Pusat)</option>
-                <option value="STORAGE_EVENT">Storage Event</option>
-              </select>
+                  className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-blue-600"
+                >
+                  <option value="STORAGE_EVENT">
+                    Storage Event (Menunggu PIC Event)
+                  </option>
+                  <option value="STORAGE_BOOTH">
+                    Storage Booth (Menunggu PIC Booth)
+                  </option>
+                  <option value="LAINNYA">Tujuan Lainnya</option>
+                </select>
+              </div>
             </div>
+          )}
 
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                Tujuan Storage Penerima
-              </label>
-              <select
-                value={destinationStorage}
-                onChange={(e) =>
-                  setDestinationStorage(e.target.value as ShipmentDestinationType)
-                }
-                className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-blue-600"
-              >
-                <option value="STORAGE_EVENT">
-                  Storage Event (Menunggu PIC Event)
-                </option>
-                <option value="STORAGE_BOOTH">
-                  Storage Booth (Menunggu PIC Booth)
-                </option>
-                <option value="LAINNYA">Tujuan Lainnya</option>
-              </select>
-            </div>
-          </div>
-
-          {destinationStorage === 'STORAGE_BOOTH' && activeBooths.length > 0 && (
+          {taskType === 'KIRIM_BARANG' && destinationStorage === 'STORAGE_BOOTH' && activeBooths.length > 0 && (
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1.5">
                 Pilih Booth Tujuan Spesifik
@@ -1718,7 +1724,7 @@ const TransporterWorkspace: React.FC<TransporterPanelProps & { hasMapsKey: boole
               </div>
             </div>
 
-            <div className="grid grid-cols-3 gap-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
               <div>
                 <label className="block text-[11px] text-slate-500 mb-1">Jarak (km)</label>
                 <input
@@ -2376,6 +2382,10 @@ const TransporterWorkspace: React.FC<TransporterPanelProps & { hasMapsKey: boole
                                 ? 'Tuntas diterima'
                                 : activeGpsShipmentId === s.id
                                 ? 'Auto GPS aktif'
+                                : s.taskType === 'ANTAR_ORANG'
+                                ? 'Tugas: Antar Orang'
+                                : s.taskType === 'AMBIL_BARANG'
+                                ? 'Tugas: Ambil Barang'
                                 : s.destinationStorage === 'STORAGE_BOOTH'
                                 ? `${s.sourceStorage === 'STORAGE_EVENT' ? 'Event → ' : 'Toko → '}${
                                     (s.targetBoothId &&
@@ -2383,6 +2393,8 @@ const TransporterWorkspace: React.FC<TransporterPanelProps & { hasMapsKey: boole
                                     s.targetBoothName ||
                                     'Booth'
                                   }`
+                                : s.destinationStorage === 'LAINNYA'
+                                ? 'Tujuan Lainnya'
                                 : 'Tujuan: Storage Event'}
                             </div>
                           )}
@@ -2428,7 +2440,7 @@ const TransporterWorkspace: React.FC<TransporterPanelProps & { hasMapsKey: boole
                             {canConfirmEventReceipt &&
                               onConfirmEventReceipt &&
                               s.status !== 'SELESAI' &&
-                              s.destinationStorage !== 'STORAGE_BOOTH' && (
+                              s.destinationStorage === 'STORAGE_EVENT' && (
                                 <button
                                   type="button"
                                   onClick={() => setReceiptTargetShipment(s)}
@@ -2455,6 +2467,17 @@ const TransporterWorkspace: React.FC<TransporterPanelProps & { hasMapsKey: boole
                         </td>
                         <td className="py-3 px-3 align-top text-right whitespace-nowrap">
                           <div className="inline-flex items-center gap-1">
+                            <a
+                              href={buildShipmentWhatsAppUrl(s, eventName)}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              title={`Bagikan bukti perjalanan ${s.resi} ke WhatsApp`}
+                              aria-label={`Bagikan ke WhatsApp ${s.resi}`}
+                              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded hover:bg-emerald-100 hover:text-emerald-900 transition-colors"
+                            >
+                              <MessageCircle className="w-3 h-3" />
+                              WA
+                            </a>
                             <button
                               type="button"
                               onClick={() => setRouteReportShipment(s)}

@@ -795,16 +795,16 @@ export const SalesPanel: React.FC<SalesPanelProps> = ({
               <table className="w-full border-collapse text-left text-xs">
                 <thead>
                   <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
-                    <th className="py-2.5 px-4">Tanggal Event</th>
-                    <th className="py-2.5 px-4 text-right">Transaksi</th>
-                    <th className="py-2.5 px-4 text-right">Jumlah SKU</th>
-                    <th className="py-2.5 px-4 text-right">Total Qty Terjual</th>
+                    <th className="py-2.5 px-4 whitespace-nowrap">Tanggal Event</th>
+                    <th className="py-2.5 px-4 text-right whitespace-nowrap">Transaksi</th>
+                    <th className="py-2.5 px-4 text-right whitespace-nowrap">Jumlah SKU</th>
+                    <th className="py-2.5 px-4 text-right whitespace-nowrap">Total Qty Terjual</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200">
                   {dailySummary.map((row, idx) => (
                     <tr key={row.dateSlot} className="hover:bg-slate-50/80">
-                      <td className="py-3 px-4 font-mono text-slate-900 font-medium">
+                      <td className="py-3 px-4 font-mono text-slate-900 font-medium whitespace-nowrap">
                         Hari {idx + 1} · {row.dateSlot}
                       </td>
                       <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-700">

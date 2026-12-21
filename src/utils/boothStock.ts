@@ -6,7 +6,7 @@ import type {
   OutboundRecord,
   SaleRecord,
 } from '../types/stock';
-import type { TransferDocument } from '../types/multiStorage';
+import { lineMatchesBooth, type TransferDocument } from '../types/multiStorage';
 import type { CatalogSkuOption } from '../components/StorageEventReceiptModal';
 
 export interface BoothSkuRow extends CatalogSkuOption {
@@ -65,6 +65,10 @@ export function computeBoothStockRows({
     scopeBoothId === 'ALL'
       ? new Set(booths.map((b) => b.id))
       : new Set([scopeBoothId]);
+  const singleTargetBooth =
+    scopeBoothId !== 'ALL' ? booths.find((b) => b.id === scopeBoothId) : undefined;
+  const boothById = new Map<string, BoothProfile>();
+  for (const b of booths) boothById.set(b.id, b);
 
   const rows: BoothSkuRow[] = includeAllCatalogRows
     ? catalogOptions.map((c) => ({
@@ -219,10 +223,15 @@ export function computeBoothStockRows({
 
   for (const r of receipts) {
     if (!allBoothIds.has(r.boothId)) continue;
+    const receiptBooth = boothById.get(r.boothId);
     const inScope = targetBoothIds.has(r.boothId);
     for (const line of r.items || []) {
       const qty = Math.max(0, Math.round(Number(line.qtyReceived) || 0));
       if (qty <= 0) continue;
+      // Strict per-Booth brand isolation so mixed receipts never show wrong brand items
+      if (receiptBooth && !lineMatchesBooth(receiptBooth, booths, line, null)) {
+        continue;
+      }
       const target = resolveRow(line, inScope || includeAllCatalogRows);
       if (!target) continue;
 
@@ -262,15 +271,22 @@ export function computeBoothStockRows({
   // Add in-transit from pending bypass outbounds, courier shipments, and cloud transfers
   for (const o of pendingOutboundsToBooth) {
     const bId = o.targetBoothId || '';
-    if (scopeBoothId !== 'ALL' && bId && bId !== scopeBoothId) continue;
+    if (singleTargetBooth && !lineMatchesBooth(singleTargetBooth, booths, o, bId || null)) {
+      continue;
+    }
+    if (scopeBoothId === 'ALL' && bId && !targetBoothIds.has(bId)) continue;
     const target = resolveRow(o, true);
     if (target) target.inTransitQty += Math.max(0, Math.round(o.qty));
   }
 
   for (const s of pendingBoothShipments) {
     const bId = s.targetBoothId || '';
-    if (scopeBoothId !== 'ALL' && bId && bId !== scopeBoothId) continue;
+    if (scopeBoothId === 'ALL' && bId && !targetBoothIds.has(bId)) continue;
+    if (singleTargetBooth && bId && bId !== singleTargetBooth.id) continue;
     for (const line of s.itemsSummary || []) {
+      if (singleTargetBooth && !lineMatchesBooth(singleTargetBooth, booths, line, bId || null)) {
+        continue;
+      }
       const target = resolveRow(line, true);
       if (target) target.inTransitQty += Math.max(0, Math.round(line.qty));
     }
@@ -278,9 +294,12 @@ export function computeBoothStockRows({
 
   for (const t of pendingCloudTransfers) {
     if (scopeBoothId !== 'ALL' && t.toLocationId !== scopeBoothId) continue;
+    if (scopeBoothId === 'ALL' && !targetBoothIds.has(t.toLocationId)) continue;
+    const targetBooth = boothById.get(t.toLocationId);
     for (const line of t.items || []) {
       const remaining = Math.max(0, Math.round(line.qtySent - line.qtyReceived));
       if (remaining <= 0) continue;
+      if (targetBooth && !lineMatchesBooth(targetBooth, booths, line, null)) continue;
       const target = resolveRow(line, true);
       if (target) {
         target.inTransitQty += remaining;
@@ -288,14 +307,7 @@ export function computeBoothStockRows({
     }
   }
 
-  // Build per-booth SKU allowlists (null = all Booth SKUs allowed)
-  const boothAllowedSetById = new Map<string, Set<string> | null>();
-  for (const b of booths) {
-    boothAllowedSetById.set(
-      b.id,
-      Array.isArray(b.allowedItemIds) ? new Set(b.allowedItemIds) : null
-    );
-  }
+  // Per-booth allowlists are checked via lineMatchesBooth using both explicit IDs and brand keywords
 
   // Finalize soldQty and sisaQty by filtering Dashboard sales strictly to items stocked & sold in each Booth
   for (const row of rows) {
@@ -311,15 +323,10 @@ export function computeBoothStockRows({
       const totalIn = totalPerBoothRow.get(key) || 0;
       const latestOp = latestPerBoothRow.get(key);
       const hasBoothPresence = totalIn > 0 || latestOp !== undefined;
-      const allowedSet = boothAllowedSetById.get(b.id) ?? null;
-      const isAllowedInBooth = allowedSet === null || allowedSet.has(row.id);
+      const isAllowedInBooth = lineMatchesBooth(b, booths, { itemId: row.id, namaBarang: row.namaBarang }, null);
       const inScope = targetBoothIds.has(b.id);
 
       if (!hasBoothPresence || !isAllowedInBooth) {
-        if (inScope && latestOp && (!latestDate || latestOp.opnameDate > latestDate)) {
-          latestDate = latestOp.opnameDate;
-          latestBy = latestOp.countedBy;
-        }
         continue;
       }
 

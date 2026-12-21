@@ -834,7 +834,7 @@ export const CsvExcelInputPanel: React.FC<CsvExcelInputPanelProps> = ({
 
           <div className="flex flex-wrap items-center gap-3">
             {allocationSource !== 'DC_AWAL' ? (
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto min-w-0">
                 <label className="inline-flex items-center gap-1 text-xs font-medium text-slate-700 whitespace-nowrap">
                   <Calendar className="w-3.5 h-3.5 text-slate-500" />
                   Tanggal Masuk:
@@ -845,9 +845,9 @@ export const CsvExcelInputPanel: React.FC<CsvExcelInputPanelProps> = ({
                   onChange={(e) => {
                     if (e.target.value) setAllocationDateIso(e.target.value);
                   }}
-                  className="px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-blue-600"
+                  className="w-full sm:w-auto min-w-0 px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-blue-600"
                 />
-                <span className="text-xs text-slate-600 whitespace-nowrap">
+                <span className="text-xs text-slate-600">
                   → Kolom{' '}
                   <strong className="font-mono text-slate-900">
                     {allocationSource === 'DC_TAMBAHAN' ? 'DC Tambahan' : 'IBT'} {allocationDateSlot}
@@ -1397,7 +1397,7 @@ export const CsvExcelInputPanel: React.FC<CsvExcelInputPanelProps> = ({
                   <th className="py-2.5 px-3 min-w-[110px]">Status Match</th>
                   <th className="py-2.5 px-3 min-w-[230px]">Barang / Kode</th>
                   <th className="py-2.5 px-3 min-w-[130px]">Kolom Tujuan</th>
-                  <th className="py-2.5 px-3 min-w-[96px]">Tanggal</th>
+                  <th className="py-2.5 px-3 min-w-[105px] whitespace-nowrap">Tanggal</th>
                   <th className="py-2.5 px-3 min-w-[84px] text-right">Qty</th>
                   <th className="py-2.5 px-3 min-w-[190px]">Catatan & Peringatan</th>
                 </tr>

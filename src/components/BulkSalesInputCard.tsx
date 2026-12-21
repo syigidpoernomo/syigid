@@ -446,7 +446,7 @@ export const BulkSalesInputCard: React.FC<BulkSalesInputCardProps> = ({
         </select>
       </div>
       {defaultDateSlot === '__custom__' && (
-        <div className="min-w-[165px]">
+        <div className="w-full sm:w-auto sm:min-w-[165px] min-w-0">
           <label className="block text-xs font-medium text-slate-700 mb-1.5">Tanggal Kalender</label>
           <input
             type="date"

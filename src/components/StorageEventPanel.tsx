@@ -39,7 +39,12 @@ import type {
   ShipmentReceiptLine,
   StockItem,
 } from '../types/stock';
-import type { MasterProduct, TransferDocument } from '../types/multiStorage';
+import {
+  getEffectiveBoothBrandKeywords,
+  lineMatchesBooth,
+  type MasterProduct,
+  type TransferDocument,
+} from '../types/multiStorage';
 import {
   StorageEventReceiptModal,
   type CatalogSkuOption,
@@ -191,6 +196,8 @@ export const StorageEventPanel: React.FC<StorageEventPanelProps> = ({
   >(null);
   const [showReceiptHistory, setShowReceiptHistory] = useState(false);
   const [bannerSuccess, setBannerSuccess] = useState<string | null>(null);
+  const [selectedEventDocKeys, setSelectedEventDocKeys] = useState<Set<string>>(() => new Set());
+  const [bulkEventPicName, setBulkEventPicName] = useState<string>(defaultPicName || '');
 
   // Send to Booth ("Kirim ke Booth") & per-Booth Storage Event scoping (Opsi 2)
   const activeBooths = useMemo(() => booths.filter((b) => b.isActive), [booths]);
@@ -359,7 +366,7 @@ export const StorageEventPanel: React.FC<StorageEventPanelProps> = ({
     return catalogOptions.filter((c) => activeEventBoothAllowedSet.has(c.id));
   }, [catalogOptions, activeEventBoothAllowedSet]);
 
-  // Filter shipments destined for Storage Event (and scoped to activeEventBooth when selected)
+  // Filter shipments destined for Storage Event (and scoped to activeEventBooth using smart brand/Booth isolation)
   const eventShipments = useMemo(() => {
     const base = shipments.filter((s) => {
       if ((s.destinationStorage || 'STORAGE_EVENT') !== 'STORAGE_EVENT') return false;
@@ -369,15 +376,23 @@ export const StorageEventPanel: React.FC<StorageEventPanelProps> = ({
       return true;
     });
     if (!selectedEventBooth) return base;
-    const boothNameLower = selectedEventBooth.name.trim().toLowerCase();
     return base.filter((s) => {
       if (s.targetBoothId) return s.targetBoothId === selectedEventBooth.id;
+      const summary = s.itemsSummary || [];
+      if (summary.length > 0) {
+        return summary.some((it) => lineMatchesBooth(selectedEventBooth, activeBooths, it, null));
+      }
+      const receiptItems = s.eventReceipt?.items || [];
+      if (receiptItems.length > 0) {
+        return receiptItems.some((it) =>
+          lineMatchesBooth(selectedEventBooth, activeBooths, it, null)
+        );
+      }
+      const boothNameLower = selectedEventBooth.name.trim().toLowerCase();
       const destLower = (s.destination?.name || '').toLowerCase();
-      if (boothNameLower && destLower.includes(boothNameLower)) return true;
-      if (!activeEventBoothAllowedSet) return true;
-      return (s.itemsSummary || []).some((it) => activeEventBoothAllowedSet.has(it.itemId));
+      return Boolean(boothNameLower && destLower.includes(boothNameLower));
     });
-  }, [shipments, selectedEventBooth, activeEventBoothAllowedSet, scopedBoothIdSet]);
+  }, [shipments, selectedEventBooth, activeBooths, scopedBoothIdSet]);
 
   // Direct Storage Toko -> Storage Event outbounds that don't have a linked shipment yet
   // (e.g. recorded without Transporter or while Menu Pengiriman is turned off)
@@ -405,15 +420,11 @@ export const StorageEventPanel: React.FC<StorageEventPanelProps> = ({
       return true;
     });
     if (!selectedEventBooth) return base;
-    const boothNameLower = selectedEventBooth.name.trim().toLowerCase();
     return base.filter((o) => {
       if (o.targetBoothId) return o.targetBoothId === selectedEventBooth.id;
-      const recLower = (o.recipient || '').toLowerCase();
-      if (boothNameLower && recLower.includes(boothNameLower)) return true;
-      if (!activeEventBoothAllowedSet) return true;
-      return activeEventBoothAllowedSet.has(o.itemId);
+      return lineMatchesBooth(selectedEventBooth, activeBooths, o, null);
     });
-  }, [outbounds, shipments, selectedEventBooth, activeEventBoothAllowedSet, scopedBoothIdSet]);
+  }, [outbounds, shipments, selectedEventBooth, activeBooths, scopedBoothIdSet]);
 
   const openReceiptForDirectOutbounds = (records: OutboundRecord[]) => {
     if (records.length === 0) return;
@@ -619,10 +630,25 @@ export const StorageEventPanel: React.FC<StorageEventPanelProps> = ({
         (normKey(line.barcode) ? catalogByBarcode.get(normKey(line.barcode)) : undefined) ||
         (normKey(line.namaBarang) ? catalogByName.get(normKey(line.namaBarang)) : undefined);
 
-      if (activeEventBoothAllowedSet) {
-        const checkId = catalogMatch?.id || line.itemId;
-        if (checkId && !activeEventBoothAllowedSet.has(checkId)) return undefined;
-        if (!checkId && !catalogMatch) return undefined;
+      // Strict per-Booth brand isolation so mixed shipments/receipts never leak Wardah into Emina or vice versa
+      if (selectedEventBooth) {
+        const effectiveName = catalogMatch?.namaBarang || line.namaBarang || '';
+        const effectiveId = catalogMatch?.id || line.itemId || '';
+        if (
+          !lineMatchesBooth(
+            selectedEventBooth,
+            activeBooths,
+            {
+              itemId: effectiveId,
+              namaBarang: effectiveName,
+              barcode: catalogMatch?.barcode || line.barcode,
+              plu: catalogMatch?.plu || line.plu,
+            },
+            null
+          )
+        ) {
+          return undefined;
+        }
       }
 
       const rowId =
@@ -825,7 +851,8 @@ export const StorageEventPanel: React.FC<StorageEventPanelProps> = ({
     return { skuRows: rows, fisikByDateByRowId: dateMap };
   }, [
     scopedCatalogOptions,
-    activeEventBoothAllowedSet,
+    selectedEventBooth,
+    activeBooths,
     incomingShipments,
     pendingDirectOutbounds,
     shippingEnabled,
@@ -834,6 +861,194 @@ export const StorageEventPanel: React.FC<StorageEventPanelProps> = ({
     scopedEventToBoothTransfers,
     sortedOpnames,
   ]);
+
+  const allPendingEventDocKeys = useMemo(() => {
+    const keys: string[] = [];
+    for (const s of incomingShipments) keys.push(`shp:${s.id}`);
+    for (const o of pendingDirectOutbounds) keys.push(`out:${o.id}`);
+    return keys;
+  }, [incomingShipments, pendingDirectOutbounds]);
+
+  useEffect(() => {
+    setSelectedEventDocKeys((prev) => {
+      if (prev.size === 0) return prev;
+      const valid = new Set(allPendingEventDocKeys);
+      let changed = false;
+      const next = new Set<string>();
+      for (const k of prev) {
+        if (valid.has(k)) next.add(k);
+        else changed = true;
+      }
+      return changed ? next : prev;
+    });
+  }, [allPendingEventDocKeys]);
+
+  const selectedEventShipments = useMemo(
+    () => incomingShipments.filter((s) => selectedEventDocKeys.has(`shp:${s.id}`)),
+    [incomingShipments, selectedEventDocKeys]
+  );
+
+  const selectedEventDirectOutbounds = useMemo(
+    () => pendingDirectOutbounds.filter((o) => selectedEventDocKeys.has(`out:${o.id}`)),
+    [pendingDirectOutbounds, selectedEventDocKeys]
+  );
+
+  const selectedEventDocCount =
+    selectedEventShipments.length + selectedEventDirectOutbounds.length;
+
+  const toggleEventDocSelection = (key: string) => {
+    setSelectedEventDocKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
+
+  const toggleAllEventDocs = () => {
+    if (selectedEventDocCount === allPendingEventDocKeys.length && allPendingEventDocKeys.length > 0) {
+      setSelectedEventDocKeys(new Set());
+    } else {
+      setSelectedEventDocKeys(new Set(allPendingEventDocKeys));
+    }
+  };
+
+  const buildDirectSyntheticShipment = (rec: OutboundRecord): CourierShipment => {
+    const nowIso = rec.createdAt || new Date().toISOString();
+    return {
+      id: `direct-out-${rec.id}-${Date.now()}`,
+      resi: rec.referenceNo,
+      courierName: 'Storage Toko (Langsung)',
+      courierPhone: '-',
+      vehicleLabel: 'Tanpa Menu Pengiriman',
+      status: 'TIBA_TUJUAN',
+      destinationStorage: 'STORAGE_EVENT',
+      targetBoothId: rec.targetBoothId,
+      createdAt: nowIso,
+      outboundIds: [rec.id],
+      itemsSummary: [
+        {
+          itemId: rec.itemId,
+          plu: rec.plu || '',
+          namaBarang: rec.namaBarang,
+          qty: Math.max(0, Math.round(rec.qty)),
+        },
+      ],
+      origin: { name: 'Storage Toko', address: 'Gudang Storage Toko', lat: 0, lng: 0 },
+      destination: {
+        name: selectedEventBooth
+          ? `Storage Event · ${selectedEventBooth.name}`
+          : rec.recipient || 'Storage Event',
+        address: selectedEventBooth
+          ? `Gudang Storage Event untuk ${selectedEventBooth.name}`
+          : 'Gudang Storage Event',
+        lat: 0,
+        lng: 0,
+      },
+      progressPercent: 90,
+      trackingMode: 'IDLE',
+      eventStockCredited: false,
+      logs: [
+        {
+          id: `log-direct-${rec.id}-${Date.now()}`,
+          timestamp: nowIso,
+          status: 'TIBA_TUJUAN',
+          message: `Barang keluar dari Storage Toko (${rec.referenceNo}) menunggu konfirmasi diterima PIC Storage Event`,
+        },
+      ],
+    };
+  };
+
+  const handleBulkConfirmEventDocs = () => {
+    if (selectedEventDocCount === 0) return;
+    const picName = bulkEventPicName.trim() || defaultPicName.trim() || 'PIC Storage Event';
+    const docItems: Array<{
+      skuLabel: string;
+      codeLabel?: string;
+      qtyLabel: string;
+      extraLabel?: string;
+    }> = [];
+
+    for (const s of selectedEventShipments) {
+      const totalPcs = (s.itemsSummary || []).reduce((sum, it) => sum + Math.max(0, Math.round(it.qty || 0)), 0);
+      docItems.push({
+        skuLabel: `Resi ${s.resi}`,
+        codeLabel: s.destination?.name || 'Storage Event',
+        qtyLabel: `${totalPcs.toLocaleString('id-ID')} pcs`,
+        extraLabel: `${(s.itemsSummary || []).length} SKU · dokumen terpisah`,
+      });
+    }
+    for (const rec of selectedEventDirectOutbounds) {
+      docItems.push({
+        skuLabel: `Ref ${rec.referenceNo} · ${rec.namaBarang}`,
+        codeLabel: rec.barcode || rec.plu || '',
+        qtyLabel: `${Math.max(0, Math.round(rec.qty)).toLocaleString('id-ID')} pcs`,
+        extraLabel: 'Langsung Storage Toko · dokumen terpisah',
+      });
+    }
+
+    setReviewPayload({
+      title: 'Konfirmasi Serentak Barang Masuk',
+      question: `Konfirmasi terima ${selectedEventDocCount} dokumen sekaligus?`,
+      subtitle:
+        'Setiap dokumen tetap disimpan terpisah sesuai nomor resi/referensi aslinya dengan jumlah sesuai surat jalan.',
+      confirmTone: 'emerald',
+      confirmLabel: `Ya, Konfirmasi ${selectedEventDocCount} Dokumen`,
+      metadata: [
+        { label: 'PIC Penerima', value: picName },
+        { label: 'Jumlah Dokumen', value: `${selectedEventDocCount} dokumen` },
+        {
+          label: 'Mode',
+          value: 'Serentak (masing-masing dokumen terpisah)',
+        },
+      ],
+      items: docItems,
+      onConfirm: () => {
+        for (const s of selectedEventShipments) {
+          const lines: ShipmentReceiptLine[] = (s.itemsSummary || []).map((it) => ({
+            itemId: it.itemId,
+            barcode: '',
+            plu: it.plu || '',
+            namaBarang: it.namaBarang,
+            qtySent: Math.max(0, Math.round(it.qty || 0)),
+            qtyReceived: Math.max(0, Math.round(it.qty || 0)),
+          }));
+          onConfirmEventReceipt(s, {
+            receivedByName: picName,
+            notes: 'Konfirmasi serentak (sesuai surat jalan)',
+            items: lines,
+          });
+        }
+
+        if (onConfirmDirectOutboundReceipt) {
+          for (const rec of selectedEventDirectOutbounds) {
+            const synthetic = buildDirectSyntheticShipment(rec);
+            onConfirmDirectOutboundReceipt([rec.id], synthetic, {
+              receivedByName: picName,
+              notes: 'Konfirmasi serentak (sesuai dokumen Storage Toko)',
+              items: [
+                {
+                  itemId: rec.itemId,
+                  barcode: rec.barcode || '',
+                  plu: rec.plu || '',
+                  namaBarang: rec.namaBarang,
+                  qtySent: Math.max(0, Math.round(rec.qty)),
+                  qtyReceived: Math.max(0, Math.round(rec.qty)),
+                },
+              ],
+            });
+          }
+        }
+
+        const confirmedCount = selectedEventDocCount;
+        setSelectedEventDocKeys(new Set());
+        setReviewPayload(null);
+        setBannerSuccess(
+          `${confirmedCount} dokumen berhasil dikonfirmasi serentak oleh ${picName}. Masing-masing dokumen tetap tersimpan terpisah.`
+        );
+      },
+    });
+  };
 
   const activeEventToBoothTransfers = useMemo(
     () =>
@@ -1830,21 +2045,30 @@ export const StorageEventPanel: React.FC<StorageEventPanelProps> = ({
           })}
         </div>
 
-        {selectedEventBooth && (
-          <div className="text-[11px] text-emerald-900 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2 flex flex-wrap items-center justify-between gap-2">
-            <span>
-              Sedang menampilkan <strong>Storage Event · {selectedEventBooth.name}</strong>
-              {selectedEventBooth.brandKeywords && selectedEventBooth.brandKeywords.length > 0
-                ? ` · Auto-Filter Brand: ${selectedEventBooth.brandKeywords.join(', ')}`
-                : selectedEventBooth.allowedItemIds
-                ? ` · Katalog: ${selectedEventBooth.allowedItemIds.length} SKU`
-                : ' · Semua SKU (belum diatur filter Brand/SKU)'}
-            </span>
-            <span className="font-mono text-emerald-800">
-              {skuRows.length} SKU ditampilkan
-            </span>
-          </div>
-        )}
+        {selectedEventBooth && (() => {
+          const effectiveKeywords = getEffectiveBoothBrandKeywords(selectedEventBooth);
+          const isAutoInferred =
+            (!selectedEventBooth.brandKeywords || selectedEventBooth.brandKeywords.length === 0) &&
+            !selectedEventBooth.allowedItemIds &&
+            effectiveKeywords.length > 0;
+          return (
+            <div className="text-[11px] text-emerald-900 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+              <span>
+                Sedang menampilkan <strong>Storage Event · {selectedEventBooth.name}</strong>
+                {selectedEventBooth.brandKeywords && selectedEventBooth.brandKeywords.length > 0
+                  ? ` · Filter Brand: ${selectedEventBooth.brandKeywords.join(', ')}`
+                  : selectedEventBooth.allowedItemIds
+                  ? ` · Katalog: ${selectedEventBooth.allowedItemIds.length} SKU`
+                  : isAutoInferred
+                  ? ` · Auto-Filter Nama Booth: ${effectiveKeywords.join(', ')}`
+                  : ' · Semua SKU (belum diatur filter Brand/SKU)'}
+              </span>
+              <span className="font-mono text-emerald-800">
+                {skuRows.length} SKU ditampilkan
+              </span>
+            </div>
+          );
+        })()}
       </div>
 
       {/* KPI Summary Strip */}
@@ -2040,18 +2264,28 @@ export const StorageEventPanel: React.FC<StorageEventPanelProps> = ({
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2 shrink-0">
-                {pendingDirectOutbounds.length > 1 &&
-                  canConfirmEventReceipt &&
-                  onConfirmDirectOutboundReceipt && (
-                    <button
-                      type="button"
-                      onClick={() => openReceiptForDirectOutbounds(pendingDirectOutbounds)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-emerald-700 rounded-lg hover:bg-emerald-800 whitespace-nowrap"
-                    >
-                      <PackageCheck className="w-3.5 h-3.5" />
-                      Terima Semua Toko ({pendingDirectOutbounds.length})
-                    </button>
-                  )}
+                {allPendingEventDocKeys.length > 0 && canConfirmEventReceipt && (
+                  <button
+                    type="button"
+                    onClick={toggleAllEventDocs}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-slate-50 border border-slate-200 rounded-lg hover:bg-slate-100 whitespace-nowrap"
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                    {selectedEventDocCount === allPendingEventDocKeys.length
+                      ? 'Batal Pilih'
+                      : `Pilih Semua (${allPendingEventDocKeys.length})`}
+                  </button>
+                )}
+                {selectedEventDocCount > 0 && canConfirmEventReceipt && (
+                  <button
+                    type="button"
+                    onClick={handleBulkConfirmEventDocs}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-emerald-700 rounded-lg hover:bg-emerald-800 whitespace-nowrap"
+                  >
+                    <PackageCheck className="w-3.5 h-3.5" />
+                    Konfirmasi Serentak ({selectedEventDocCount})
+                  </button>
+                )}
                 {completedReceipts.length > 0 && (
                   <button
                     type="button"
@@ -2117,12 +2351,55 @@ export const StorageEventPanel: React.FC<StorageEventPanelProps> = ({
                 </div>
               </div>
             ) : (
-              <div className="divide-y divide-slate-200">
+              <>
+                {selectedEventDocCount > 0 && canConfirmEventReceipt && (
+                  <div className="px-4 py-2.5 bg-emerald-50 border-b border-emerald-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div className="flex flex-wrap items-center gap-2 text-emerald-950">
+                      <span className="font-semibold">
+                        {selectedEventDocCount} dokumen dipilih
+                      </span>
+                      <span className="text-emerald-700">·</span>
+                      <label className="inline-flex items-center gap-1.5">
+                        <span className="text-emerald-800">PIC Penerima:</span>
+                        <input
+                          type="text"
+                          value={bulkEventPicName}
+                          onChange={(e) => setBulkEventPicName(e.target.value)}
+                          placeholder="Nama PIC Event"
+                          className="w-40 px-2 py-1 text-xs bg-white border border-emerald-300 rounded-md focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
+                        />
+                      </label>
+                      <span className="text-[11px] text-emerald-800">
+                        (Tiap dokumen tetap terpisah sesuai resi/referensi aslinya)
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleBulkConfirmEventDocs}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-emerald-700 rounded-lg hover:bg-emerald-800 whitespace-nowrap"
+                    >
+                      <PackageCheck className="w-3.5 h-3.5" />
+                      Konfirmasi Serentak ({selectedEventDocCount})
+                    </button>
+                  </div>
+                )}
+                <div className="divide-y divide-slate-200">
                 {incomingShipments.map((s) => {
                   const isWaitingPic = s.status === 'TIBA_TUJUAN';
                   const isInTransit = s.status === 'DALAM_PERJALANAN';
                   const isDirectToko = s.vehicleLabel === 'Tanpa Menu Pengiriman';
-                  const totalSent = (s.itemsSummary || []).reduce(
+                  const docKey = `shp:${s.id}`;
+                  const isChecked = selectedEventDocKeys.has(docKey);
+                  const visibleItems = selectedEventBooth && !s.targetBoothId
+                    ? (s.itemsSummary || []).filter((it) =>
+                        lineMatchesBooth(selectedEventBooth, activeBooths, it, null)
+                      )
+                    : s.itemsSummary || [];
+                  const isFilteredMixed =
+                    selectedEventBooth &&
+                    !s.targetBoothId &&
+                    visibleItems.length < (s.itemsSummary || []).length;
+                  const totalSent = visibleItems.reduce(
                     (sum, it) => sum + (it.qty || 0),
                     0
                   );
@@ -2130,64 +2407,84 @@ export const StorageEventPanel: React.FC<StorageEventPanelProps> = ({
                     <div
                       key={s.id}
                       className={`p-4 flex flex-col md:flex-row md:items-center justify-between gap-3 ${
-                        isWaitingPic ? 'bg-amber-50/40' : ''
+                        isChecked
+                          ? 'bg-emerald-50/60'
+                          : isWaitingPic
+                          ? 'bg-amber-50/40'
+                          : ''
                       }`}
                     >
-                      <div className="space-y-1 min-w-0">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="font-mono text-xs font-bold text-slate-900">
-                            {s.resi}
-                          </span>
-                          <span
-                            className={`px-2 py-0.5 text-[11px] font-semibold rounded border ${
-                              isWaitingPic
-                                ? 'bg-amber-100 text-amber-900 border-amber-300'
-                                : isInTransit
-                                ? 'bg-blue-50 text-blue-800 border-blue-200'
-                                : 'bg-slate-100 text-slate-700 border-slate-200'
-                            }`}
-                          >
-                            {isWaitingPic
-                              ? isDirectToko
-                                ? 'Dari Storage Toko · Menunggu Diterima PIC'
-                                : 'Menunggu Diterima PIC Storage Event'
-                              : isInTransit
-                              ? 'Sedang Dikirim Transporter'
-                              : 'Disiapkan'}
-                          </span>
-                          <span className="text-xs text-slate-600">
-                            {isDirectToko ? (
-                              <strong className="text-slate-900">Serah Terima Langsung (Tanpa Pengiriman)</strong>
-                            ) : (
-                              <>
-                                Transporter: <strong className="text-slate-900">{s.courierName}</strong>
-                                {s.vehicleLabel && s.vehicleLabel !== '-' ? ` (${s.vehicleLabel})` : ''}
-                              </>
-                            )}
-                          </span>
-                        </div>
-
-                        <div className="text-xs text-slate-700">
-                          {s.origin.name} → <strong>{s.destination.name}</strong>
-                          {totalSent > 0 && (
-                            <span className="ml-2 font-mono text-slate-500">
-                              ({totalSent} pcs muatan)
+                      <div className="flex items-start gap-3 min-w-0">
+                        {canConfirmEventReceipt && (
+                          <input
+                            type="checkbox"
+                            checked={isChecked}
+                            onChange={() => toggleEventDocSelection(docKey)}
+                            aria-label={`Pilih resi ${s.resi}`}
+                            className="mt-1 h-4 w-4 rounded border-slate-300 text-emerald-700 focus:ring-emerald-600 shrink-0 cursor-pointer"
+                          />
+                        )}
+                        <div className="space-y-1 min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-mono text-xs font-bold text-slate-900">
+                              {s.resi}
                             </span>
+                            <span
+                              className={`px-2 py-0.5 text-[11px] font-semibold rounded border ${
+                                isWaitingPic
+                                  ? 'bg-amber-100 text-amber-900 border-amber-300'
+                                  : isInTransit
+                                  ? 'bg-blue-50 text-blue-800 border-blue-200'
+                                  : 'bg-slate-100 text-slate-700 border-slate-200'
+                              }`}
+                            >
+                              {isWaitingPic
+                                ? isDirectToko
+                                  ? 'Dari Storage Toko · Menunggu Diterima PIC'
+                                  : 'Menunggu Diterima PIC Storage Event'
+                                : isInTransit
+                                ? 'Sedang Dikirim Transporter'
+                                : 'Disiapkan'}
+                            </span>
+                            <span className="text-xs text-slate-600">
+                              {isDirectToko ? (
+                                <strong className="text-slate-900">Serah Terima Langsung (Tanpa Pengiriman)</strong>
+                              ) : (
+                                <>
+                                  Transporter: <strong className="text-slate-900">{s.courierName}</strong>
+                                  {s.vehicleLabel && s.vehicleLabel !== '-' ? ` (${s.vehicleLabel})` : ''}
+                                </>
+                              )}
+                            </span>
+                          </div>
+
+                          <div className="text-xs text-slate-700">
+                            {s.origin.name} → <strong>{s.destination.name}</strong>
+                            {totalSent > 0 && (
+                              <span className="ml-2 font-mono text-slate-500">
+                                ({totalSent} pcs muatan)
+                              </span>
+                            )}
+                            {isFilteredMixed && (
+                              <span className="ml-2 text-[11px] text-emerald-800 font-medium">
+                                · Dokumen gabungan ({visibleItems.length} dari {(s.itemsSummary || []).length} item untuk {selectedEventBooth?.name})
+                              </span>
+                            )}
+                          </div>
+
+                          {visibleItems.length > 0 && (
+                            <div className="flex flex-wrap gap-1.5 pt-0.5">
+                              {visibleItems.map((item, idx) => (
+                                <span
+                                  key={`${item.itemId}-${idx}`}
+                                  className="px-2 py-0.5 text-[11px] bg-white border border-slate-200 rounded text-slate-700"
+                                >
+                                  {item.namaBarang} · <strong>{item.qty} pcs</strong>
+                                </span>
+                              ))}
+                            </div>
                           )}
                         </div>
-
-                        {s.itemsSummary.length > 0 && (
-                          <div className="flex flex-wrap gap-1.5 pt-0.5">
-                            {s.itemsSummary.map((item, idx) => (
-                              <span
-                                key={`${item.itemId}-${idx}`}
-                                className="px-2 py-0.5 text-[11px] bg-white border border-slate-200 rounded text-slate-700"
-                              >
-                                {item.namaBarang} · <strong>{item.qty} pcs</strong>
-                              </span>
-                            ))}
-                          </div>
-                        )}
                       </div>
 
                       <div className="shrink-0 flex items-center gap-2 self-start md:self-center">
@@ -2217,34 +2514,50 @@ export const StorageEventPanel: React.FC<StorageEventPanelProps> = ({
                   );
                 })}
 
-                {pendingDirectOutbounds.map((rec) => (
+                {pendingDirectOutbounds.map((rec) => {
+                  const docKey = `out:${rec.id}`;
+                  const isChecked = selectedEventDocKeys.has(docKey);
+                  return (
                   <div
                     key={rec.id}
-                    className="p-4 flex flex-col md:flex-row md:items-center justify-between gap-3 bg-amber-50/40"
+                    className={`p-4 flex flex-col md:flex-row md:items-center justify-between gap-3 ${
+                      isChecked ? 'bg-emerald-50/60' : 'bg-amber-50/40'
+                    }`}
                   >
-                    <div className="space-y-1 min-w-0">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-mono text-xs font-bold text-slate-900">
-                          {rec.referenceNo}
-                        </span>
-                        <span className="px-2 py-0.5 text-[11px] font-semibold rounded border bg-amber-100 text-amber-900 border-amber-300">
-                          Dari Storage Toko · Menunggu Diterima PIC
-                        </span>
-                        <span className="text-xs text-slate-600">
-                          OUT {rec.dateSlot} ·{' '}
-                          <strong className="text-slate-900">Tanpa Menu Pengiriman</strong>
-                        </span>
-                      </div>
+                    <div className="flex items-start gap-3 min-w-0">
+                      {canConfirmEventReceipt && (
+                        <input
+                          type="checkbox"
+                          checked={isChecked}
+                          onChange={() => toggleEventDocSelection(docKey)}
+                          aria-label={`Pilih referensi ${rec.referenceNo}`}
+                          className="mt-1 h-4 w-4 rounded border-slate-300 text-emerald-700 focus:ring-emerald-600 shrink-0 cursor-pointer"
+                        />
+                      )}
+                      <div className="space-y-1 min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono text-xs font-bold text-slate-900">
+                            {rec.referenceNo}
+                          </span>
+                          <span className="px-2 py-0.5 text-[11px] font-semibold rounded border bg-amber-100 text-amber-900 border-amber-300">
+                            Dari Storage Toko · Menunggu Diterima PIC
+                          </span>
+                          <span className="text-xs text-slate-600">
+                            OUT {rec.dateSlot} ·{' '}
+                            <strong className="text-slate-900">Tanpa Menu Pengiriman</strong>
+                          </span>
+                        </div>
 
-                      <div className="text-xs text-slate-700">
-                        Storage Toko → <strong>{rec.recipient || 'Storage Event'}</strong>
-                        {rec.notes ? ` · "${rec.notes}"` : ''}
-                      </div>
+                        <div className="text-xs text-slate-700">
+                          Storage Toko → <strong>{rec.recipient || 'Storage Event'}</strong>
+                          {rec.notes ? ` · "${rec.notes}"` : ''}
+                        </div>
 
-                      <div className="flex flex-wrap gap-1.5 pt-0.5">
-                        <span className="px-2 py-0.5 text-[11px] bg-white border border-slate-200 rounded text-slate-700">
-                          {rec.namaBarang} · <strong>{rec.qty} pcs</strong>
-                        </span>
+                        <div className="flex flex-wrap gap-1.5 pt-0.5">
+                          <span className="px-2 py-0.5 text-[11px] bg-white border border-slate-200 rounded text-slate-700">
+                            {rec.namaBarang} · <strong>{rec.qty} pcs</strong>
+                          </span>
+                        </div>
                       </div>
                     </div>
 
@@ -2265,8 +2578,10 @@ export const StorageEventPanel: React.FC<StorageEventPanelProps> = ({
                       )}
                     </div>
                   </div>
-                ))}
-              </div>
+                  );
+                })}
+                </div>
+              </>
             )}
 
             {showReceiptHistory && completedReceipts.length > 0 && (

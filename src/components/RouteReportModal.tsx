@@ -1,5 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useMapsLibrary } from '@vis.gl/react-google-maps';
+import {
+  Map as GoogleMap,
+  AdvancedMarker,
+  useMap,
+  useMapsLibrary,
+} from '@vis.gl/react-google-maps';
 import { jsPDF } from 'jspdf';
 import QRCode from 'qrcode';
 import {
@@ -16,8 +21,15 @@ import {
   CheckCircle2,
   Printer,
   RefreshCw,
+  MessageCircle,
+  Copy,
+  Check,
 } from 'lucide-react';
 import type { CourierShipment, ShipmentStatus } from '../types/stock';
+import {
+  buildShipmentWhatsAppMessage,
+  buildShipmentWhatsAppUrl,
+} from '../utils/shipmentShare';
 
 interface RouteReportModalProps {
   shipment: CourierShipment | null;
@@ -206,6 +218,99 @@ const RoutesPolylineLoader: React.FC<{
   return null;
 };
 
+interface InteractivePolylineHandle {
+  setMap: (map: unknown) => void;
+}
+
+const InteractiveRoutePolylineLayer: React.FC<{
+  origin: { lat: number; lng: number };
+  destination: { lat: number; lng: number };
+}> = ({ origin, destination }) => {
+  const map = useMap();
+  const routesLibrary = useMapsLibrary('routes');
+  const coreLibrary = useMapsLibrary('core');
+  const polylinesRef = useRef<InteractivePolylineHandle[]>([]);
+
+  useEffect(() => {
+    if (!map || !routesLibrary || !coreLibrary) return;
+    let cancelled = false;
+
+    const clearPolylines = () => {
+      polylinesRef.current.forEach((p) => p.setMap(null));
+      polylinesRef.current = [];
+    };
+
+    const bounds = new coreLibrary.LatLngBounds();
+    bounds.extend(origin);
+    bounds.extend(destination);
+    map.fitBounds(bounds, 44);
+
+    const RouteClass = (
+      routesLibrary as unknown as {
+        Route?: {
+          computeRoutes: (req: Record<string, unknown>) => Promise<{
+            routes?: Array<{
+              path?: Array<{ lat: () => number; lng: () => number } | { lat: number; lng: number }>;
+              createPolylines?: (opts?: Record<string, unknown>) => InteractivePolylineHandle[];
+            }>;
+          }>;
+        };
+      }
+    ).Route;
+
+    if (!RouteClass?.computeRoutes) return;
+
+    void RouteClass.computeRoutes({
+      origin,
+      destination,
+      travelMode: 'DRIVING',
+      fields: ['path'],
+    })
+      .then((res) => {
+        if (cancelled) return;
+        clearPolylines();
+        const route = res?.routes?.[0];
+        if (!route) return;
+        const created = route.createPolylines
+          ? route.createPolylines({
+              polylineOptions: {
+                strokeColor: '#1D4ED8',
+                strokeWeight: 4,
+                strokeOpacity: 0.9,
+              },
+            })
+          : [];
+        created.forEach((p) => p.setMap(map));
+        polylinesRef.current = created;
+
+        const routeBounds = new coreLibrary.LatLngBounds();
+        routeBounds.extend(origin);
+        routeBounds.extend(destination);
+        (route.path || []).forEach((pt) => {
+          if (typeof (pt as { lat: () => number }).lat === 'function') {
+            routeBounds.extend({
+              lat: (pt as { lat: () => number }).lat(),
+              lng: (pt as { lng: () => number }).lng(),
+            });
+          } else {
+            routeBounds.extend(pt as { lat: number; lng: number });
+          }
+        });
+        map.fitBounds(routeBounds, 44);
+      })
+      .catch(() => {
+        // Leave markers + bounds fit cleanly on screen
+      });
+
+    return () => {
+      cancelled = true;
+      clearPolylines();
+    };
+  }, [map, routesLibrary, coreLibrary, origin.lat, origin.lng, destination.lat, destination.lng]);
+
+  return null;
+};
+
 export const RouteReportModal: React.FC<RouteReportModalProps> = ({
   shipment,
   eventName,
@@ -219,11 +324,14 @@ export const RouteReportModal: React.FC<RouteReportModalProps> = ({
   const [mapDataUrl, setMapDataUrl] = useState<string | null>(null);
   const [mapLoading, setMapLoading] = useState(false);
   const [mapError, setMapError] = useState<string | null>(null);
+  const [mapErrorCode, setMapErrorCode] = useState<string | null>(null);
+  const [mapActivationUrl, setMapActivationUrl] = useState<string | null>(null);
 
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
   const [exportingPdf, setExportingPdf] = useState(false);
   const [exportingPng, setExportingPng] = useState(false);
   const [exportFeedback, setExportFeedback] = useState<string | null>(null);
+  const [copiedProof, setCopiedProof] = useState(false);
 
   const printFrameRef = useRef<HTMLIFrameElement | null>(null);
 
@@ -293,14 +401,18 @@ export const RouteReportModal: React.FC<RouteReportModalProps> = ({
   }, []);
 
   // 3. Fetch live Google Maps Static API PNG via server proxy (never permanently cached)
-  const fetchStaticMap = useCallback(async () => {
+  const fetchStaticMap = useCallback(async (forceRefresh = false) => {
     if (!shipment || !hasCoords) {
       setMapDataUrl(null);
       setMapError(null);
+      setMapErrorCode(null);
+      setMapActivationUrl(null);
       return;
     }
     setMapLoading(true);
     setMapError(null);
+    setMapErrorCode(null);
+    setMapActivationUrl(null);
 
     try {
       const resp = await fetch('/api/maps/static-route', {
@@ -315,18 +427,25 @@ export const RouteReportModal: React.FC<RouteReportModalProps> = ({
           currentLng: shipment.currentPosition?.lng,
           encodedPolyline,
           maptype: mapType,
+          forceRefresh,
         }),
       });
 
-      if (!resp.ok) {
+      const contentType = resp.headers.get('content-type') || '';
+      if (!resp.ok || !contentType.startsWith('image/')) {
         const errBody = (await resp.json().catch(() => ({}))) as {
+          available?: boolean;
           error?: string;
+          errorCode?: string;
+          activationUrl?: string;
           quotaExceeded?: boolean;
         };
         if (resp.status === 429 || errBody.quotaExceeded) {
           window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
         }
         setMapDataUrl(null);
+        setMapErrorCode(errBody.errorCode || null);
+        setMapActivationUrl(errBody.activationUrl || null);
         setMapError(
           errBody.error ||
             'Gambar peta Google Maps Static API tidak tersedia. Anda tetap dapat mengunduh PDF/PNG laporan lengkap beserta koordinat dan QR rute.'
@@ -339,6 +458,8 @@ export const RouteReportModal: React.FC<RouteReportModalProps> = ({
       setMapDataUrl(dataUrl);
     } catch {
       setMapDataUrl(null);
+      setMapErrorCode(null);
+      setMapActivationUrl(null);
       setMapError('Gagal menghubungi server peta statis. Laporan PDF/PNG tetap dapat diunduh.');
     } finally {
       setMapLoading(false);
@@ -355,6 +476,30 @@ export const RouteReportModal: React.FC<RouteReportModalProps> = ({
   const distKm = getDistanceKm(shipment);
   const totalQty = shipment.itemsSummary.reduce((sum, i) => sum + (i.qty || 0), 0);
   const statusLabel = STATUS_LABEL_MAP[shipment.status] || shipment.status;
+  const whatsAppUrl = buildShipmentWhatsAppUrl(shipment, eventName);
+
+  const handleCopyProofText = async () => {
+    try {
+      const text = buildShipmentWhatsAppMessage(shipment, eventName);
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+      } else {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+      }
+      setCopiedProof(true);
+      setExportFeedback('Teks bukti perjalanan berhasil disalin. Siap ditempel ke WhatsApp.');
+      setTimeout(() => setCopiedProof(false), 2000);
+    } catch {
+      setExportFeedback('Gagal menyalin teks. Gunakan tombol Bagikan ke WhatsApp.');
+    }
+  };
 
   // Export 1: High-resolution PDF Report (A4) via jsPDF
   const handleDownloadPdf = async () => {
@@ -878,6 +1023,29 @@ export const RouteReportModal: React.FC<RouteReportModalProps> = ({
                 <Printer className="w-3.5 h-3.5" />
                 Cetak
               </button>
+
+              <a
+                href={whatsAppUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-emerald-600 rounded-lg hover:bg-emerald-700 transition-colors"
+              >
+                <MessageCircle className="w-3.5 h-3.5" />
+                Bagikan ke WhatsApp
+              </a>
+
+              <button
+                type="button"
+                onClick={() => void handleCopyProofText()}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg hover:bg-emerald-100 transition-colors"
+              >
+                {copiedProof ? (
+                  <Check className="w-3.5 h-3.5 text-emerald-700" />
+                ) : (
+                  <Copy className="w-3.5 h-3.5" />
+                )}
+                {copiedProof ? 'Disalin' : 'Salin Bukti'}
+              </button>
             </div>
 
             {hasCoords && (
@@ -927,7 +1095,7 @@ export const RouteReportModal: React.FC<RouteReportModalProps> = ({
                   <button
                     type="button"
                     disabled={mapLoading}
-                    onClick={() => void fetchStaticMap()}
+                    onClick={() => void fetchStaticMap(true)}
                     className="inline-flex items-center gap-1 text-[11px] text-slate-500 hover:text-slate-900 disabled:opacity-40"
                   >
                     <RefreshCw className={`w-3 h-3 ${mapLoading ? 'animate-spin' : ''}`} />
@@ -972,18 +1140,89 @@ export const RouteReportModal: React.FC<RouteReportModalProps> = ({
                   className="w-full h-auto block"
                 />
               </div>
+            ) : hasMapsKey ? (
+              <div className="space-y-0">
+                <div className="h-[300px] w-full bg-slate-100">
+                  <GoogleMap
+                    mapId="DEMO_MAP_ID"
+                    mapTypeId={mapType}
+                    internalUsageAttributionIds={['gmp_mcp_codeassist_v1_aistudio']}
+                    defaultCenter={{
+                      lat: (shipment.origin.lat + shipment.destination.lat) / 2,
+                      lng: (shipment.origin.lng + shipment.destination.lng) / 2,
+                    }}
+                    defaultZoom={12}
+                    gestureHandling="cooperative"
+                    disableDefaultUI={false}
+                    className="w-full h-full"
+                  >
+                    <InteractiveRoutePolylineLayer
+                      origin={{ lat: shipment.origin.lat, lng: shipment.origin.lng }}
+                      destination={{ lat: shipment.destination.lat, lng: shipment.destination.lng }}
+                    />
+                    <AdvancedMarker
+                      position={{ lat: shipment.origin.lat, lng: shipment.origin.lng }}
+                      title={`Asal: ${shipment.origin.name}`}
+                    >
+                      <div className="px-2 py-0.5 rounded bg-slate-900 text-white text-[11px] font-semibold shadow border border-white whitespace-nowrap">
+                        A · Asal
+                      </div>
+                    </AdvancedMarker>
+                    <AdvancedMarker
+                      position={{ lat: shipment.destination.lat, lng: shipment.destination.lng }}
+                      title={`Tujuan: ${shipment.destination.name}`}
+                    >
+                      <div className="px-2 py-0.5 rounded bg-emerald-700 text-white text-[11px] font-semibold shadow border border-white whitespace-nowrap">
+                        B · Tujuan
+                      </div>
+                    </AdvancedMarker>
+                    {shipment.currentPosition &&
+                      (shipment.currentPosition.lat !== 0 || shipment.currentPosition.lng !== 0) && (
+                        <AdvancedMarker
+                          position={shipment.currentPosition}
+                          title={`GPS Kurir (${shipment.resi})`}
+                        >
+                          <div className="px-2 py-0.5 rounded bg-blue-700 text-white text-[11px] font-semibold shadow border border-white whitespace-nowrap">
+                            K · Kurir
+                          </div>
+                        </AdvancedMarker>
+                      )}
+                  </GoogleMap>
+                </div>
+                <div className="px-3.5 py-2 bg-slate-50 border-t border-slate-200 text-[11px] text-slate-600 flex flex-wrap items-center justify-between gap-2">
+                  <span>
+                    Menampilkan pratinjau rute interaktif Google Maps. Unduhan PDF/PNG tetap lengkap
+                    dengan koordinat GPS, daftar barang, dan QR Code rute.
+                  </span>
+                  {mapErrorCode === 'API_NOT_ACTIVATED' && mapActivationUrl ? (
+                    <a
+                      href={mapActivationUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 text-blue-700 hover:underline font-medium"
+                    >
+                      Aktifkan Maps Static API untuk gambar PDF/PNG
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                  ) : mapError ? (
+                    <span className="text-slate-500 font-medium" title={mapError}>
+                      Mode interaktif aktif
+                    </span>
+                  ) : null}
+                </div>
+              </div>
             ) : (
               <div className="p-6 space-y-2.5 bg-amber-50/60 text-xs text-amber-950">
                 <div className="flex items-start gap-2.5">
                   <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
                   <div className="space-y-1">
-                    <div className="font-semibold">Peta statis Google Maps belum dapat dimuat</div>
+                    <div className="font-semibold">Pratinjau peta Google Maps belum tersedia</div>
                     <p className="text-[11px] text-amber-900/90 leading-relaxed">
                       {mapError ||
-                        'Pastikan Maps Static API sudah diaktifkan pada proyek Google Cloud API key Anda.'}{' '}
-                      Anda tetap dapat mengunduh <strong>PDF Laporan</strong> atau{' '}
-                      <strong>Gambar Kartu (PNG)</strong> lengkap dengan koordinat GPS dan QR Code
-                      rute Google Maps.
+                        'Kunci API Google Maps belum dikonfigurasi pada perangkat/server ini.'}{' '}
+                      Anda tetap dapat mengunduh <strong>PDF Laporan</strong>,{' '}
+                      <strong>Gambar Kartu (PNG)</strong>, atau <strong>Bagikan ke WhatsApp</strong>{' '}
+                      lengkap dengan koordinat GPS dan QR Code rute Google Maps.
                     </p>
                   </div>
                 </div>

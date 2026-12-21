@@ -708,7 +708,7 @@ export const StorageTokoPanel: React.FC<StorageTokoPanelProps> = ({
               </button>
             </div>
             <form onSubmit={handleCreateSku} className="p-5 space-y-3.5 text-sm">
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">Barcode</label>
                   <input

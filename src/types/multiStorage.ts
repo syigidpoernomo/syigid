@@ -299,6 +299,170 @@ export function itemMatchesBrandKeywords(
   return cleanKw.some((kw) => upperName.includes(kw));
 }
 
+const GENERIC_BOOTH_NAME_WORDS = new Set([
+  'BOOTH',
+  'STAND',
+  'STALL',
+  'COUNTER',
+  'STORE',
+  'SHOP',
+  'TOKO',
+  'EVENT',
+  'STORAGE',
+  'GUDANG',
+  'BRAND',
+  'POP',
+  'UP',
+  'POPUP',
+  'OFFICIAL',
+  'AREA',
+  'CABANG',
+  'RAK',
+  'MEJA',
+  'STAGE',
+  'HALL',
+  'LT',
+  'LANTAI',
+  'NO',
+  'TIM',
+  'TEAM',
+  'PIC',
+  'UNIT',
+  'ZONE',
+  'ZONA',
+  'MAIN',
+  'UTAMA',
+  'PUSAT',
+  'NEW',
+  'BARU',
+  'TEST',
+  'DEMO',
+  'ID',
+  'INDONESIA',
+  'BTH',
+  'EV',
+  'DAN',
+  'AND',
+  'THE',
+]);
+
+export function inferBoothBrandKeywordsFromName(boothName?: string | null): string[] {
+  const cleaned = String(boothName || '')
+    .toUpperCase()
+    .replace(/[^A-Z0-9\s]+/g, ' ')
+    .trim();
+  if (!cleaned) return [];
+  const tokens = cleaned
+    .split(/\s+/)
+    .filter((tok) => tok.length >= 3 && !/^\d+$/.test(tok) && !GENERIC_BOOTH_NAME_WORDS.has(tok));
+  if (tokens.length === 0) return [];
+  if (tokens.length === 1) return [tokens[0]];
+  // Prefer the full meaningful brand phrase (e.g. "MAKE OVER") so we don't falsely match common words
+  return [tokens.join(' ')];
+}
+
+export function getEffectiveBoothBrandKeywords(booth: {
+  name?: string;
+  brandKeywords?: string[] | null;
+}): string[] {
+  const explicit = normalizeBrandKeywords(booth.brandKeywords);
+  if (explicit.length > 0) return explicit;
+  return inferBoothBrandKeywordsFromName(booth.name);
+}
+
+export interface BoothFilterTarget {
+  id: string;
+  name?: string;
+  brandKeywords?: string[] | null;
+  allowedItemIds?: string[] | null;
+}
+
+/**
+ * Checks whether a single item line belongs to `booth`.
+ * Handles combined multi-brand shipments (e.g. Emina + Wardah in one resi) cleanly:
+ * - Respects explicit targetBoothId when set on the parent shipment/outbound.
+ * - Uses explicit allowedItemIds / brandKeywords when configured.
+ * - Falls back to brand keywords inferred from Booth names (e.g. "Booth Emina" -> "EMINA")
+ *   so Wardah never leaks into Booth Emina and Emina never leaks into Booth Wardah.
+ */
+export function lineMatchesBooth(
+  booth: BoothFilterTarget,
+  allBooths: BoothFilterTarget[],
+  line: {
+    itemId?: string;
+    productId?: string;
+    namaBarang?: string;
+    barcode?: string;
+    plu?: string;
+  },
+  explicitTargetBoothId?: string | null
+): boolean {
+  if (explicitTargetBoothId) {
+    return explicitTargetBoothId === booth.id;
+  }
+
+  const itemId = line.itemId || line.productId || '';
+  const nama = (line.namaBarang || '').trim();
+  const explicitKw = normalizeBrandKeywords(booth.brandKeywords);
+  const hasExplicitIds = Array.isArray(booth.allowedItemIds);
+  const allowedSet = hasExplicitIds ? new Set(booth.allowedItemIds || []) : null;
+
+  // 1. Explicit rules configured on this Booth take highest priority
+  if (explicitKw.length > 0 || hasExplicitIds) {
+    if (explicitKw.length > 0 && nama && itemMatchesBrandKeywords(nama, explicitKw)) {
+      return true;
+    }
+    if (allowedSet && itemId && allowedSet.has(itemId)) {
+      // Guard against stale manual allowlists containing another booth's explicit brand
+      if (nama && explicitKw.length > 0 && !itemMatchesBrandKeywords(nama, explicitKw)) {
+        return false;
+      }
+      return true;
+    }
+    return false;
+  }
+
+  // 2. Fallback: smart brand matching inferred from Booth name (e.g. "Booth Emina" vs "Booth Wardah")
+  const inferredKw = inferBoothBrandKeywordsFromName(booth.name);
+  if (inferredKw.length > 0 && nama) {
+    if (itemMatchesBrandKeywords(nama, inferredKw)) {
+      return true;
+    }
+    // Check whether this item clearly belongs to another booth's brand keywords
+    const matchesOtherBooth = allBooths.some((other) => {
+      if (other.id === booth.id) return false;
+      const otherKw = getEffectiveBoothBrandKeywords(other);
+      return otherKw.length > 0 && itemMatchesBrandKeywords(nama, otherKw);
+    });
+    if (matchesOtherBooth) {
+      return false;
+    }
+    // If there are multiple booths with distinct inferred brands, keep non-matching items out of the wrong brand booth
+    const otherDistinctBrandCount = allBooths.filter((other) => {
+      if (other.id === booth.id) return false;
+      const otherKw = getEffectiveBoothBrandKeywords(other);
+      return otherKw.length > 0;
+    }).length;
+    if (otherDistinctBrandCount > 0) {
+      return false;
+    }
+  }
+
+  // If this booth has no inferred keywords, exclude items that clearly belong to another booth
+  if (inferredKw.length === 0 && nama) {
+    const claimedByOther = allBooths.some((other) => {
+      if (other.id === booth.id) return false;
+      const otherKw = getEffectiveBoothBrandKeywords(other);
+      return otherKw.length > 0 && itemMatchesBrandKeywords(nama, otherKw);
+    });
+    if (claimedByOther) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
 export function resolveBoothAllowedItemIds(
   rule: BoothSkuRule | undefined,
   catalog: Array<{ id: string; namaBarang: string }>

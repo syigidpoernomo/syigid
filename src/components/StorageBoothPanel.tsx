@@ -44,7 +44,9 @@ import type {
   StockItem,
 } from '../types/stock';
 import {
+  getEffectiveBoothBrandKeywords,
   itemMatchesBrandKeywords,
+  lineMatchesBooth,
   normalizeBrandKeywords,
   type MasterProduct,
   type ReceiptConditionStatus,
@@ -284,6 +286,9 @@ export const StorageBoothPanel: React.FC<StorageBoothPanelProps> = ({
   const [modalNoteByKey, setModalNoteByKey] = useState<Record<string, string>>({});
   const [modalSubmitting, setModalSubmitting] = useState(false);
   const [pendingSourceFilter, setPendingSourceFilter] = useState<'ALL' | BoothReceiptSource>('ALL');
+  const [selectedPendingKeys, setSelectedPendingKeys] = useState<Set<string>>(() => new Set());
+  const [bulkPicName, setBulkPicName] = useState<string>(defaultPicName || '');
+  const [bulkTargetBoothId, setBulkTargetBoothId] = useState<string>('');
 
   // Daily Opname state (per Booth)
   const [opnameBoothId, setOpnameBoothId] = useState<string>(() => {
@@ -430,20 +435,29 @@ export const StorageBoothPanel: React.FC<StorageBoothPanelProps> = ({
 
   const allowedBoothIds = useMemo(() => new Set(booths.map((b) => b.id)), [booths]);
 
-  // Filter incoming queues by activeBoothId AND allowedBoothIds (protects STAFF_BOOTH multi-booth scoping)
+  // Filter incoming queues by activeBoothId AND allowedBoothIds + smart brand/Booth isolation
   const scopedPendingOutbounds = useMemo(() => {
     return pendingOutboundsToBooth.filter((o) => {
-      if (activeBoothId !== 'ALL') return !o.targetBoothId || o.targetBoothId === activeBoothId;
+      if (activeBoothId !== 'ALL') {
+        if (!selectedBoothObj) return !o.targetBoothId || o.targetBoothId === activeBoothId;
+        return lineMatchesBooth(selectedBoothObj, booths, o, o.targetBoothId || null);
+      }
       return !o.targetBoothId || allowedBoothIds.has(o.targetBoothId);
     });
-  }, [pendingOutboundsToBooth, activeBoothId, allowedBoothIds]);
+  }, [pendingOutboundsToBooth, activeBoothId, selectedBoothObj, booths, allowedBoothIds]);
 
   const scopedPendingShipments = useMemo(() => {
     return pendingBoothShipments.filter((s) => {
-      if (activeBoothId !== 'ALL') return !s.targetBoothId || s.targetBoothId === activeBoothId;
+      if (activeBoothId !== 'ALL') {
+        if (s.targetBoothId) return s.targetBoothId === activeBoothId;
+        if (!selectedBoothObj) return true;
+        const summary = s.itemsSummary || [];
+        if (summary.length === 0) return true;
+        return summary.some((it) => lineMatchesBooth(selectedBoothObj, booths, it, null));
+      }
       return !s.targetBoothId || allowedBoothIds.has(s.targetBoothId);
     });
-  }, [pendingBoothShipments, activeBoothId, allowedBoothIds]);
+  }, [pendingBoothShipments, activeBoothId, selectedBoothObj, booths, allowedBoothIds]);
 
   const scopedPendingTransfers = useMemo(() => {
     return pendingCloudTransfers.filter((t) => {
@@ -473,6 +487,274 @@ export const StorageBoothPanel: React.FC<StorageBoothPanelProps> = ({
   const tokoPendingCount =
     pendingTokoTransfers.length + pendingTokoShipments.length + scopedPendingOutbounds.length;
   const totalPendingCount = eventPendingCount + tokoPendingCount;
+
+  const visiblePendingKeys = useMemo(() => {
+    const keys: string[] = [];
+    if (pendingSourceFilter !== 'STORAGE_TOKO') {
+      for (const t of pendingEventTransfers) keys.push(`trf:${t.id}`);
+      for (const s of pendingEventShipments) keys.push(`shp:${s.id}`);
+    }
+    if (pendingSourceFilter !== 'STORAGE_EVENT') {
+      for (const t of pendingTokoTransfers) keys.push(`trf:${t.id}`);
+      for (const s of pendingTokoShipments) keys.push(`shp:${s.id}`);
+      for (const o of scopedPendingOutbounds) keys.push(`out:${o.id}`);
+    }
+    return keys;
+  }, [
+    pendingSourceFilter,
+    pendingEventTransfers,
+    pendingEventShipments,
+    pendingTokoTransfers,
+    pendingTokoShipments,
+    scopedPendingOutbounds,
+  ]);
+
+  const allPendingKeys = useMemo(() => {
+    const keys: string[] = [];
+    for (const t of pendingEventTransfers) keys.push(`trf:${t.id}`);
+    for (const s of pendingEventShipments) keys.push(`shp:${s.id}`);
+    for (const t of pendingTokoTransfers) keys.push(`trf:${t.id}`);
+    for (const s of pendingTokoShipments) keys.push(`shp:${s.id}`);
+    for (const o of scopedPendingOutbounds) keys.push(`out:${o.id}`);
+    return keys;
+  }, [
+    pendingEventTransfers,
+    pendingEventShipments,
+    pendingTokoTransfers,
+    pendingTokoShipments,
+    scopedPendingOutbounds,
+  ]);
+
+  // Prune stale selected keys automatically when documents are confirmed or removed
+  useEffect(() => {
+    setSelectedPendingKeys((prev) => {
+      if (prev.size === 0) return prev;
+      const valid = new Set(allPendingKeys);
+      let changed = false;
+      const next = new Set<string>();
+      for (const k of prev) {
+        if (valid.has(k)) next.add(k);
+        else changed = true;
+      }
+      return changed ? next : prev;
+    });
+  }, [allPendingKeys]);
+
+  const selectedVisibleKeys = useMemo(
+    () => allPendingKeys.filter((k) => selectedPendingKeys.has(k)),
+    [allPendingKeys, selectedPendingKeys]
+  );
+
+  const togglePendingKey = (key: string) => {
+    setSelectedPendingKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
+
+  const toggleAllPendingKeys = () => {
+    if (selectedVisibleKeys.length === allPendingKeys.length && allPendingKeys.length > 0) {
+      setSelectedPendingKeys(new Set());
+    } else {
+      setSelectedPendingKeys(new Set(allPendingKeys));
+    }
+  };
+
+  const getFilteredShipmentLines = (sh: CourierShipment) => {
+    if (!selectedBoothObj || sh.targetBoothId) return sh.itemsSummary || [];
+    return (sh.itemsSummary || []).filter((it) =>
+      lineMatchesBooth(selectedBoothObj, booths, it, null)
+    );
+  };
+
+  const handleBulkConfirmBoothDocs = () => {
+    if (selectedVisibleKeys.length === 0) return;
+    const keySet = new Set(selectedVisibleKeys);
+    const chosenEventTransfers = pendingEventTransfers.filter((t) => keySet.has(`trf:${t.id}`));
+    const chosenTokoTransfers = pendingTokoTransfers.filter((t) => keySet.has(`trf:${t.id}`));
+    const chosenTransfers = [...chosenEventTransfers, ...chosenTokoTransfers];
+    const chosenShipments = [...pendingEventShipments, ...pendingTokoShipments].filter((s) =>
+      keySet.has(`shp:${s.id}`)
+    );
+    const chosenOutbounds = scopedPendingOutbounds.filter((o) => keySet.has(`out:${o.id}`));
+    const fallbackBoothId =
+      activeBoothId !== 'ALL'
+        ? activeBoothId
+        : bulkTargetBoothId || activeBooths[0]?.id || booths[0]?.id || '';
+    const picName = bulkPicName.trim() || defaultPicName.trim() || 'PIC Booth';
+
+    if (
+      !fallbackBoothId &&
+      (chosenShipments.some((s) => !s.targetBoothId) ||
+        chosenOutbounds.some((o) => !o.targetBoothId))
+    ) {
+      setBannerMsg({
+        type: 'err',
+        text: 'Pilih Booth tujuan terlebih dahulu sebelum konfirmasi serentak.',
+      });
+      return;
+    }
+
+    const docItems: Array<{
+      skuLabel: string;
+      codeLabel?: string;
+      qtyLabel: string;
+      extraLabel?: string;
+    }> = [];
+
+    for (const trf of chosenTransfers) {
+      const total = (trf.items || []).reduce(
+        (sum, l) => sum + Math.max(0, Math.round((l.qtySent || 0) - (l.qtyReceived || 0))),
+        0
+      );
+      docItems.push({
+        skuLabel: `Transfer ${trf.docNumber}`,
+        codeLabel: resolveBoothName(trf.toLocationId, trf.toLocationName),
+        qtyLabel: `${total.toLocaleString('id-ID')} pcs`,
+        extraLabel: `${(trf.items || []).length} SKU · dokumen terpisah`,
+      });
+    }
+    for (const sh of chosenShipments) {
+      const lines = getFilteredShipmentLines(sh);
+      const total = lines.reduce((sum, l) => sum + Math.max(0, Math.round(l.qty || 0)), 0);
+      docItems.push({
+        skuLabel: `Resi ${sh.resi}`,
+        codeLabel: resolveBoothName(sh.targetBoothId || fallbackBoothId, sh.destination.name),
+        qtyLabel: `${total.toLocaleString('id-ID')} pcs`,
+        extraLabel: `${lines.length} SKU · dokumen terpisah`,
+      });
+    }
+    for (const rec of chosenOutbounds) {
+      docItems.push({
+        skuLabel: `Bypass ${rec.referenceNo} · ${rec.namaBarang}`,
+        codeLabel: resolveBoothName(
+          rec.targetBoothId || fallbackBoothId,
+          rec.targetBoothName || rec.recipient || 'Booth'
+        ),
+        qtyLabel: `${Math.max(0, Math.round(rec.qty)).toLocaleString('id-ID')} pcs`,
+        extraLabel: 'Dokumen terpisah',
+      });
+    }
+
+    setReviewPayload({
+      title: 'Konfirmasi Serentak Barang Masuk Booth',
+      question: `Konfirmasi terima ${selectedVisibleKeys.length} dokumen sekaligus?`,
+      subtitle:
+        'Setiap dokumen tetap disimpan terpisah sesuai nomor resi/transfer/referensi aslinya.',
+      confirmTone: 'emerald',
+      confirmLabel: `Ya, Konfirmasi ${selectedVisibleKeys.length} Dokumen`,
+      metadata: [
+        { label: 'PIC Booth', value: picName },
+        { label: 'Jumlah Dokumen', value: `${selectedVisibleKeys.length} dokumen` },
+        { label: 'Mode', value: 'Serentak (masing-masing dokumen terpisah)' },
+      ],
+      items: docItems,
+      onConfirm: async () => {
+        setModalSubmitting(true);
+        const failedLabels: string[] = [];
+        let okCount = 0;
+        const confirmedKeys = new Set<string>();
+
+        try {
+          for (const trf of chosenTransfers) {
+            try {
+              const recMap: Record<string, { qtyReceived: number; note?: string }> = {};
+              for (const l of trf.items || []) {
+                const rem = Math.max(0, Math.round((l.qtySent || 0) - (l.qtyReceived || 0)));
+                recMap[l.productId] = { qtyReceived: rem > 0 ? rem : Math.max(0, Math.round(l.qtySent || 0)) };
+              }
+              await onConfirmCloudTransferBooth(trf, {
+                receivedByName: picName,
+                notes: 'Konfirmasi serentak (sesuai dokumen transfer)',
+                conditionStatus: 'BAIK',
+                receivedByProductId: recMap,
+              });
+              confirmedKeys.add(`trf:${trf.id}`);
+              okCount += 1;
+            } catch (err) {
+              console.error('Bulk confirm transfer failed:', trf.docNumber, err);
+              failedLabels.push(trf.docNumber);
+            }
+          }
+
+          for (const sh of chosenShipments) {
+            try {
+              const targetId = sh.targetBoothId || fallbackBoothId;
+              const targetBoothObj = booths.find((b) => b.id === targetId);
+              const lines: ShipmentReceiptLine[] = (sh.itemsSummary || [])
+                .filter(
+                  (l) =>
+                    !targetBoothObj ||
+                    Boolean(sh.targetBoothId) ||
+                    lineMatchesBooth(targetBoothObj, booths, l, null)
+                )
+                .map((l) => ({
+                  itemId: l.itemId,
+                  barcode: '',
+                  plu: l.plu,
+                  namaBarang: l.namaBarang,
+                  qtySent: Math.max(0, Math.round(l.qty || 0)),
+                  qtyReceived: Math.max(0, Math.round(l.qty || 0)),
+                }));
+              if (lines.length === 0) {
+                failedLabels.push(`${sh.resi} (tidak ada item sesuai Booth)`);
+                continue;
+              }
+              onConfirmPendingShipmentBooth(sh, targetId, {
+                receivedByName: picName,
+                notes: 'Konfirmasi serentak (sesuai resi)',
+                items: lines,
+              });
+              confirmedKeys.add(`shp:${sh.id}`);
+              okCount += 1;
+            } catch (err) {
+              console.error('Bulk confirm shipment failed:', sh.resi, err);
+              failedLabels.push(sh.resi);
+            }
+          }
+
+          for (const rec of chosenOutbounds) {
+            try {
+              const targetId = rec.targetBoothId || fallbackBoothId;
+              onConfirmPendingOutboundBooth(rec, targetId, {
+                receivedByName: picName,
+                notes: 'Konfirmasi serentak (sesuai dokumen Storage Toko)',
+                qtyReceived: Math.max(0, Math.round(rec.qty)),
+              });
+              confirmedKeys.add(`out:${rec.id}`);
+              okCount += 1;
+            } catch (err) {
+              console.error('Bulk confirm outbound failed:', rec.referenceNo, err);
+              failedLabels.push(rec.referenceNo);
+            }
+          }
+
+          setSelectedPendingKeys((prev) => {
+            const next = new Set(prev);
+            for (const k of confirmedKeys) next.delete(k);
+            return next;
+          });
+          setReviewPayload(null);
+
+          if (failedLabels.length > 0) {
+            setBannerMsg({
+              type: 'err',
+              text: `${okCount} dokumen berhasil dikonfirmasi, ${failedLabels.length} gagal/dilewati: ${failedLabels.join(', ')}.`,
+            });
+          } else {
+            setBannerMsg({
+              type: 'ok',
+              text: `${okCount} dokumen berhasil dikonfirmasi serentak oleh ${picName}. Masing-masing dokumen tetap tersimpan terpisah.`,
+            });
+          }
+        } finally {
+          setModalSubmitting(false);
+        }
+      },
+    });
+  };
 
   const stats = useMemo(() => {
     const totalTokoIn = skuRows.reduce((s, r) => s + r.receivedTokoQty, 0);
@@ -1833,7 +2115,9 @@ export const StorageBoothPanel: React.FC<StorageBoothPanelProps> = ({
             {stats.skuCount}
           </div>
           <div className="mt-1 text-xs text-slate-500">
-            {stats.stockedSkus} SKU memiliki stok di Booth
+            {selectedBoothObj && getEffectiveBoothBrandKeywords(selectedBoothObj).length > 0
+              ? `Auto-filter: ${getEffectiveBoothBrandKeywords(selectedBoothObj).join(', ')}`
+              : `${stats.stockedSkus} SKU memiliki stok di Booth`}
           </div>
         </div>
 
@@ -1985,6 +2269,28 @@ export const StorageBoothPanel: React.FC<StorageBoothPanelProps> = ({
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {allPendingKeys.length > 0 && canConfirmBoothReceipt && (
+                  <button
+                    type="button"
+                    onClick={toggleAllPendingKeys}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-slate-50 border border-slate-200 rounded-lg hover:bg-slate-100 whitespace-nowrap"
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                    {selectedVisibleKeys.length === allPendingKeys.length
+                      ? 'Batal Pilih'
+                      : `Pilih Semua (${allPendingKeys.length})`}
+                  </button>
+                )}
+                {selectedVisibleKeys.length > 0 && canConfirmBoothReceipt && (
+                  <button
+                    type="button"
+                    onClick={handleBulkConfirmBoothDocs}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-emerald-700 rounded-lg hover:bg-emerald-800 whitespace-nowrap"
+                  >
+                    <PackageCheck className="w-3.5 h-3.5" />
+                    Konfirmasi Serentak ({selectedVisibleKeys.length})
+                  </button>
+                )}
                 {totalPendingCount > 0 && (
                   <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
                     {(
@@ -2046,46 +2352,109 @@ export const StorageBoothPanel: React.FC<StorageBoothPanelProps> = ({
                 </button>
               </div>
             ) : (
-              <div className="divide-y divide-slate-200">
+              <>
+                {selectedVisibleKeys.length > 0 && canConfirmBoothReceipt && (
+                  <div className="px-4 py-2.5 bg-emerald-50 border-b border-emerald-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div className="flex flex-wrap items-center gap-2.5 text-emerald-950">
+                      <span className="font-semibold">
+                        {selectedVisibleKeys.length} dokumen dipilih
+                      </span>
+                      <label className="inline-flex items-center gap-1.5">
+                        <span className="text-emerald-800">PIC Booth:</span>
+                        <input
+                          type="text"
+                          value={bulkPicName}
+                          onChange={(e) => setBulkPicName(e.target.value)}
+                          placeholder="Nama PIC Booth"
+                          className="w-36 px-2 py-1 text-xs bg-white border border-emerald-300 rounded-md focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
+                        />
+                      </label>
+                      {activeBoothId === 'ALL' && booths.length > 0 && (
+                        <label className="inline-flex items-center gap-1.5">
+                          <span className="text-emerald-800">Booth Default:</span>
+                          <select
+                            value={bulkTargetBoothId || activeBooths[0]?.id || booths[0]?.id || ''}
+                            onChange={(e) => setBulkTargetBoothId(e.target.value)}
+                            className="px-2 py-1 text-xs bg-white border border-emerald-300 rounded-md focus:outline-none"
+                          >
+                            {booths.map((b) => (
+                              <option key={b.id} value={b.id}>
+                                {b.name}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      )}
+                      <span className="text-[11px] text-emerald-800">
+                        (Tiap dokumen tetap terpisah)
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleBulkConfirmBoothDocs}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-emerald-700 rounded-lg hover:bg-emerald-800 whitespace-nowrap"
+                    >
+                      <PackageCheck className="w-3.5 h-3.5" />
+                      Konfirmasi Serentak ({selectedVisibleKeys.length})
+                    </button>
+                  </div>
+                )}
+                <div className="divide-y divide-slate-200">
                 {pendingSourceFilter !== 'STORAGE_TOKO' &&
-                  pendingEventTransfers.map((trf) => (
+                  pendingEventTransfers.map((trf) => {
+                    const key = `trf:${trf.id}`;
+                    const checked = selectedPendingKeys.has(key);
+                    return (
                     <div
                       key={trf.id}
-                      className="p-4 flex flex-col md:flex-row md:items-center justify-between gap-3 bg-emerald-50/35"
+                      className={`p-4 flex flex-col md:flex-row md:items-center justify-between gap-3 ${
+                        checked ? 'bg-emerald-50/75' : 'bg-emerald-50/35'
+                      }`}
                     >
-                      <div className="space-y-1 min-w-0">
-                        <div className="flex flex-wrap items-center gap-2 text-xs">
-                          <span className="font-mono font-bold text-slate-900">
-                            {trf.docNumber}
-                          </span>
-                          <span className="text-emerald-800 font-semibold">
-                            Kiriman Masuk dari Storage Event
-                          </span>
-                          <span className="text-slate-400">·</span>
-                          <span className="text-slate-600">
-                            {trf.fromLocationName} → <strong>{resolveBoothName(trf.toLocationId, trf.toLocationName)}</strong>
-                          </span>
-                          {trf.linkedShipmentResi && (
-                            <>
-                              <span className="text-slate-400">·</span>
-                              <span className="font-mono text-blue-800 font-medium">
-                                Resi {trf.linkedShipmentResi}
-                              </span>
-                            </>
-                          )}
-                        </div>
-                        <div className="text-[11px] text-slate-500">
-                          Tgl <span className="font-mono">{trf.transferDate}</span> · PIC Event:{' '}
-                          <strong className="text-slate-700">{trf.senderName}</strong>
-                          {trf.dispatchProof?.courierName
-                            ? ` · Kurir: ${trf.dispatchProof.courierName}`
-                            : ' · Mode Internal Event'}
-                          {trf.dispatchProof?.notes ? ` · "${trf.dispatchProof.notes}"` : ''}
-                        </div>
-                        <div className="text-xs text-slate-700">
-                          {trf.items
-                            .map((it) => `${it.namaBarang} (${it.qtySent} pcs)`)
-                            .join(' · ')}
+                      <div className="flex items-start gap-3 min-w-0">
+                        {canConfirmBoothReceipt && (
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => togglePendingKey(key)}
+                            aria-label={`Pilih transfer ${trf.docNumber}`}
+                            className="mt-1 h-4 w-4 rounded border-slate-300 text-emerald-700 focus:ring-emerald-600 shrink-0 cursor-pointer"
+                          />
+                        )}
+                        <div className="space-y-1 min-w-0">
+                          <div className="flex flex-wrap items-center gap-2 text-xs">
+                            <span className="font-mono font-bold text-slate-900">
+                              {trf.docNumber}
+                            </span>
+                            <span className="text-emerald-800 font-semibold">
+                              Kiriman Masuk dari Storage Event
+                            </span>
+                            <span className="text-slate-400">·</span>
+                            <span className="text-slate-600">
+                              {trf.fromLocationName} → <strong>{resolveBoothName(trf.toLocationId, trf.toLocationName)}</strong>
+                            </span>
+                            {trf.linkedShipmentResi && (
+                              <>
+                                <span className="text-slate-400">·</span>
+                                <span className="font-mono text-blue-800 font-medium">
+                                  Resi {trf.linkedShipmentResi}
+                                </span>
+                              </>
+                            )}
+                          </div>
+                          <div className="text-[11px] text-slate-500">
+                            Tgl <span className="font-mono">{trf.transferDate}</span> · PIC Event:{' '}
+                            <strong className="text-slate-700">{trf.senderName}</strong>
+                            {trf.dispatchProof?.courierName
+                              ? ` · Kurir: ${trf.dispatchProof.courierName}`
+                              : ' · Mode Internal Event'}
+                            {trf.dispatchProof?.notes ? ` · "${trf.dispatchProof.notes}"` : ''}
+                          </div>
+                          <div className="text-xs text-slate-700">
+                            {trf.items
+                              .map((it) => `${it.namaBarang} (${it.qtySent} pcs)`)
+                              .join(' · ')}
+                          </div>
                         </div>
                       </div>
                       {canConfirmBoothReceipt && (
@@ -2099,29 +2468,57 @@ export const StorageBoothPanel: React.FC<StorageBoothPanelProps> = ({
                         </button>
                       )}
                     </div>
-                  ))}
+                    );
+                  })}
 
                 {pendingSourceFilter !== 'STORAGE_TOKO' &&
-                  pendingEventShipments.map((sh) => (
+                  pendingEventShipments.map((sh) => {
+                    const key = `shp:${sh.id}`;
+                    const checked = selectedPendingKeys.has(key);
+                    const lines = getFilteredShipmentLines(sh);
+                    const isMixed = Boolean(
+                      selectedBoothObj &&
+                        !sh.targetBoothId &&
+                        lines.length < (sh.itemsSummary || []).length
+                    );
+                    return (
                     <div
                       key={sh.id}
-                      className="p-4 flex flex-col md:flex-row md:items-center justify-between gap-3 bg-emerald-50/35"
+                      className={`p-4 flex flex-col md:flex-row md:items-center justify-between gap-3 ${
+                        checked ? 'bg-emerald-50/75' : 'bg-emerald-50/35'
+                      }`}
                     >
-                      <div className="space-y-1 min-w-0">
-                        <div className="flex flex-wrap items-center gap-2 text-xs">
-                          <span className="font-mono font-bold text-slate-900">{sh.resi}</span>
-                          <span className="text-emerald-800 font-semibold">
-                            Kiriman Masuk dari Storage Event (Transporter)
-                          </span>
-                          <span className="text-slate-400">·</span>
-                          <span className="text-slate-600">
-                            {sh.origin.name} → <strong>{resolveBoothName(sh.targetBoothId, sh.destination.name)}</strong>
-                          </span>
-                        </div>
-                        <div className="text-xs text-slate-600">
-                          {sh.itemsSummary
-                            .map((it) => `${it.namaBarang} (${it.qty} pcs)`)
-                            .join(' · ')}
+                      <div className="flex items-start gap-3 min-w-0">
+                        {canConfirmBoothReceipt && (
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => togglePendingKey(key)}
+                            aria-label={`Pilih resi ${sh.resi}`}
+                            className="mt-1 h-4 w-4 rounded border-slate-300 text-emerald-700 focus:ring-emerald-600 shrink-0 cursor-pointer"
+                          />
+                        )}
+                        <div className="space-y-1 min-w-0">
+                          <div className="flex flex-wrap items-center gap-2 text-xs">
+                            <span className="font-mono font-bold text-slate-900">{sh.resi}</span>
+                            <span className="text-emerald-800 font-semibold">
+                              Kiriman Masuk dari Storage Event (Transporter)
+                            </span>
+                            <span className="text-slate-400">·</span>
+                            <span className="text-slate-600">
+                              {sh.origin.name} → <strong>{resolveBoothName(sh.targetBoothId, sh.destination.name)}</strong>
+                            </span>
+                            {isMixed && (
+                              <span className="text-[11px] text-emerald-800 font-medium">
+                                · Dokumen gabungan ({lines.length}/{(sh.itemsSummary || []).length} item {selectedBoothObj?.name})
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-xs text-slate-600">
+                            {lines
+                              .map((it) => `${it.namaBarang} (${it.qty} pcs)`)
+                              .join(' · ')}
+                          </div>
                         </div>
                       </div>
                       {canConfirmBoothReceipt && (
@@ -2135,31 +2532,48 @@ export const StorageBoothPanel: React.FC<StorageBoothPanelProps> = ({
                         </button>
                       )}
                     </div>
-                  ))}
+                    );
+                  })}
 
                 {pendingSourceFilter !== 'STORAGE_EVENT' &&
-                  pendingTokoTransfers.map((trf) => (
+                  pendingTokoTransfers.map((trf) => {
+                    const key = `trf:${trf.id}`;
+                    const checked = selectedPendingKeys.has(key);
+                    return (
                     <div
                       key={trf.id}
-                      className="p-4 flex flex-col md:flex-row md:items-center justify-between gap-3 bg-amber-50/40"
+                      className={`p-4 flex flex-col md:flex-row md:items-center justify-between gap-3 ${
+                        checked ? 'bg-emerald-50/70' : 'bg-amber-50/40'
+                      }`}
                     >
-                      <div className="space-y-1 min-w-0">
-                        <div className="flex flex-wrap items-center gap-2 text-xs">
-                          <span className="font-mono font-bold text-slate-900">
-                            {trf.docNumber}
-                          </span>
-                          <span className="text-amber-900 font-medium">
-                            Bypass Storage Toko
-                          </span>
-                          <span className="text-slate-400">·</span>
-                          <span className="text-slate-600">
-                            {trf.fromLocationName} → <strong>{resolveBoothName(trf.toLocationId, trf.toLocationName)}</strong>
-                          </span>
-                        </div>
-                        <div className="text-xs text-slate-600">
-                          {trf.items
-                            .map((it) => `${it.namaBarang} (${it.qtySent} pcs)`)
-                            .join(' · ')}
+                      <div className="flex items-start gap-3 min-w-0">
+                        {canConfirmBoothReceipt && (
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => togglePendingKey(key)}
+                            aria-label={`Pilih transfer ${trf.docNumber}`}
+                            className="mt-1 h-4 w-4 rounded border-slate-300 text-emerald-700 focus:ring-emerald-600 shrink-0 cursor-pointer"
+                          />
+                        )}
+                        <div className="space-y-1 min-w-0">
+                          <div className="flex flex-wrap items-center gap-2 text-xs">
+                            <span className="font-mono font-bold text-slate-900">
+                              {trf.docNumber}
+                            </span>
+                            <span className="text-amber-900 font-medium">
+                              Bypass Storage Toko
+                            </span>
+                            <span className="text-slate-400">·</span>
+                            <span className="text-slate-600">
+                              {trf.fromLocationName} → <strong>{resolveBoothName(trf.toLocationId, trf.toLocationName)}</strong>
+                            </span>
+                          </div>
+                          <div className="text-xs text-slate-600">
+                            {trf.items
+                              .map((it) => `${it.namaBarang} (${it.qtySent} pcs)`)
+                              .join(' · ')}
+                          </div>
                         </div>
                       </div>
                       {canConfirmBoothReceipt && (
@@ -2173,33 +2587,61 @@ export const StorageBoothPanel: React.FC<StorageBoothPanelProps> = ({
                         </button>
                       )}
                     </div>
-                  ))}
+                    );
+                  })}
 
                 {pendingSourceFilter !== 'STORAGE_EVENT' &&
-                  pendingTokoShipments.map((sh) => (
+                  pendingTokoShipments.map((sh) => {
+                    const key = `shp:${sh.id}`;
+                    const checked = selectedPendingKeys.has(key);
+                    const lines = getFilteredShipmentLines(sh);
+                    const isMixed = Boolean(
+                      selectedBoothObj &&
+                        !sh.targetBoothId &&
+                        lines.length < (sh.itemsSummary || []).length
+                    );
+                    return (
                     <div
                       key={sh.id}
-                      className="p-4 flex flex-col md:flex-row md:items-center justify-between gap-3 bg-amber-50/40"
+                      className={`p-4 flex flex-col md:flex-row md:items-center justify-between gap-3 ${
+                        checked ? 'bg-emerald-50/70' : 'bg-amber-50/40'
+                      }`}
                     >
-                      <div className="space-y-1 min-w-0">
-                        <div className="flex flex-wrap items-center gap-2 text-xs">
-                          <span className="font-mono font-bold text-slate-900">{sh.resi}</span>
-                          <span className="text-blue-800 font-medium">
-                            {sh.status === 'TIBA_TUJUAN'
-                              ? 'Tiba di Tujuan (Toko → Booth)'
-                              : sh.status === 'DALAM_PERJALANAN'
-                              ? 'Dalam Perjalanan (Toko → Booth)'
-                              : 'Disiapkan (Toko → Booth)'}
-                          </span>
-                          <span className="text-slate-400">·</span>
-                          <span className="text-slate-600">
-                            {sh.origin.name} → <strong>{resolveBoothName(sh.targetBoothId, sh.destination.name)}</strong>
-                          </span>
-                        </div>
-                        <div className="text-xs text-slate-600">
-                          {sh.itemsSummary
-                            .map((it) => `${it.namaBarang} (${it.qty} pcs)`)
-                            .join(' · ')}
+                      <div className="flex items-start gap-3 min-w-0">
+                        {canConfirmBoothReceipt && (
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => togglePendingKey(key)}
+                            aria-label={`Pilih resi ${sh.resi}`}
+                            className="mt-1 h-4 w-4 rounded border-slate-300 text-emerald-700 focus:ring-emerald-600 shrink-0 cursor-pointer"
+                          />
+                        )}
+                        <div className="space-y-1 min-w-0">
+                          <div className="flex flex-wrap items-center gap-2 text-xs">
+                            <span className="font-mono font-bold text-slate-900">{sh.resi}</span>
+                            <span className="text-blue-800 font-medium">
+                              {sh.status === 'TIBA_TUJUAN'
+                                ? 'Tiba di Tujuan (Toko → Booth)'
+                                : sh.status === 'DALAM_PERJALANAN'
+                                ? 'Dalam Perjalanan (Toko → Booth)'
+                                : 'Disiapkan (Toko → Booth)'}
+                            </span>
+                            <span className="text-slate-400">·</span>
+                            <span className="text-slate-600">
+                              {sh.origin.name} → <strong>{resolveBoothName(sh.targetBoothId, sh.destination.name)}</strong>
+                            </span>
+                            {isMixed && (
+                              <span className="text-[11px] text-emerald-800 font-medium">
+                                · Dokumen gabungan ({lines.length}/{(sh.itemsSummary || []).length} item {selectedBoothObj?.name})
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-xs text-slate-600">
+                            {lines
+                              .map((it) => `${it.namaBarang} (${it.qty} pcs)`)
+                              .join(' · ')}
+                          </div>
                         </div>
                       </div>
                       {canConfirmBoothReceipt && (
@@ -2213,29 +2655,46 @@ export const StorageBoothPanel: React.FC<StorageBoothPanelProps> = ({
                         </button>
                       )}
                     </div>
-                  ))}
+                    );
+                  })}
 
                 {pendingSourceFilter !== 'STORAGE_EVENT' &&
-                  scopedPendingOutbounds.map((rec) => (
+                  scopedPendingOutbounds.map((rec) => {
+                    const key = `out:${rec.id}`;
+                    const checked = selectedPendingKeys.has(key);
+                    return (
                     <div
                       key={rec.id}
-                      className="p-4 flex flex-col md:flex-row md:items-center justify-between gap-3 bg-amber-50/40"
+                      className={`p-4 flex flex-col md:flex-row md:items-center justify-between gap-3 ${
+                        checked ? 'bg-emerald-50/70' : 'bg-amber-50/40'
+                      }`}
                     >
-                      <div className="space-y-1 min-w-0">
-                        <div className="flex flex-wrap items-center gap-2 text-xs">
-                          <span className="font-mono font-bold text-slate-900">
-                            {rec.referenceNo}
-                          </span>
-                          <span className="text-amber-900 font-medium">Bypass Storage Toko</span>
-                          <span className="text-slate-400">·</span>
-                          <span className="text-slate-600">
-                            OUT {rec.dateSlot} ·{' '}
-                            <strong>{resolveBoothName(rec.targetBoothId, rec.targetBoothName || rec.recipient || 'Booth')}</strong>
-                          </span>
-                        </div>
-                        <div className="text-xs text-slate-700">
-                          {rec.namaBarang} · <strong className="font-mono">{rec.qty} pcs</strong>
-                          {rec.notes ? ` · "${rec.notes}"` : ''}
+                      <div className="flex items-start gap-3 min-w-0">
+                        {canConfirmBoothReceipt && (
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => togglePendingKey(key)}
+                            aria-label={`Pilih bypass ${rec.referenceNo}`}
+                            className="mt-1 h-4 w-4 rounded border-slate-300 text-emerald-700 focus:ring-emerald-600 shrink-0 cursor-pointer"
+                          />
+                        )}
+                        <div className="space-y-1 min-w-0">
+                          <div className="flex flex-wrap items-center gap-2 text-xs">
+                            <span className="font-mono font-bold text-slate-900">
+                              {rec.referenceNo}
+                            </span>
+                            <span className="text-amber-900 font-medium">Bypass Storage Toko</span>
+                            <span className="text-slate-400">·</span>
+                            <span className="text-slate-600">
+                              OUT {rec.dateSlot} ·{' '}
+                              <strong>{resolveBoothName(rec.targetBoothId, rec.targetBoothName || rec.recipient || 'Booth')}</strong>
+                            </span>
+                          </div>
+                          <div className="text-xs text-slate-700">
+                            {rec.namaBarang} · <strong className="font-mono">{rec.qty} pcs</strong>
+                            {rec.notes ? ` · "${rec.notes}"` : ''}
+                          </div>
                         </div>
                       </div>
                       {canConfirmBoothReceipt && (
@@ -2249,8 +2708,10 @@ export const StorageBoothPanel: React.FC<StorageBoothPanelProps> = ({
                         </button>
                       )}
                     </div>
-                  ))}
-              </div>
+                    );
+                  })}
+                </div>
+              </>
             )}
           </div>
 
@@ -3135,7 +3596,7 @@ export const StorageBoothPanel: React.FC<StorageBoothPanelProps> = ({
                   <thead>
                     <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
                       <th className="py-2.5 px-3 border-r border-slate-200 w-12 text-center">No</th>
-                      <th className="py-2.5 px-3 border-r border-slate-200 min-w-[105px]">
+                      <th className="py-2.5 px-3 border-r border-slate-200 min-w-[105px] whitespace-nowrap">
                         Tanggal
                       </th>
                       <th className="py-2.5 px-3 border-r border-slate-200 min-w-[140px]">
@@ -3332,8 +3793,8 @@ export const StorageBoothPanel: React.FC<StorageBoothPanelProps> = ({
                           <table className="w-full text-left border-collapse text-xs">
                             <thead>
                               <tr className="bg-slate-50 border-b border-slate-200 text-slate-600">
-                                <th className="py-2 px-3">Tanggal</th>
-                                <th className="py-2 px-3">Barcode / PLU</th>
+                                <th className="py-2 px-3 whitespace-nowrap">Tanggal</th>
+                                <th className="py-2 px-3 whitespace-nowrap">Barcode / PLU</th>
                                 <th className="py-2 px-3">Nama Barang</th>
                                 <th className="py-2 px-3 text-right">Sistem</th>
                                 <th className="py-2 px-3 text-right">Fisik</th>
@@ -3343,7 +3804,7 @@ export const StorageBoothPanel: React.FC<StorageBoothPanelProps> = ({
                             <tbody className="divide-y divide-slate-200">
                               {s.lines.map((l) => (
                                 <tr key={l.itemId}>
-                                  <td className="py-2 px-3 font-mono text-[11px] text-slate-600">
+                                  <td className="py-2 px-3 font-mono text-[11px] text-slate-600 whitespace-nowrap">
                                     {s.opnameDate}
                                   </td>
                                   <td className="py-2 px-3 font-mono text-[11px] text-slate-600">

@@ -758,7 +758,7 @@ export const StockCardTable: React.FC<StockCardTableProps> = ({
               onSubmit={handleApplyEventSubmit}
               className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end"
             >
-              <div className="md:col-span-4">
+              <div className="md:col-span-4 min-w-0">
                 <label className="block font-medium text-slate-700 mb-1">
                   Nama Event (Opsional)
                 </label>
@@ -767,10 +767,10 @@ export const StockCardTable: React.FC<StockCardTableProps> = ({
                   value={eventNameInput}
                   onChange={(e) => setEventNameInput(e.target.value)}
                   placeholder="Contoh: Bazaar Akhir Tahun / Expo Jakarta"
-                  className="w-full px-3 py-1.5 bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-blue-600"
+                  className="w-full min-w-0 px-3 py-1.5 bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-blue-600"
                 />
               </div>
-              <div className="md:col-span-3">
+              <div className="md:col-span-3 min-w-0">
                 <label className="block font-medium text-slate-700 mb-1">
                   Tanggal Mulai Event
                 </label>
@@ -785,10 +785,10 @@ export const StockCardTable: React.FC<StockCardTableProps> = ({
                       setEventEndIso(nextStart);
                     }
                   }}
-                  className="w-full px-3 py-1.5 bg-white border border-slate-300 rounded-lg font-mono focus:outline-none focus:border-blue-600"
+                  className="w-full min-w-0 px-3 py-1.5 bg-white border border-slate-300 rounded-lg font-mono focus:outline-none focus:border-blue-600"
                 />
               </div>
-              <div className="md:col-span-3">
+              <div className="md:col-span-3 min-w-0">
                 <label className="block font-medium text-slate-700 mb-1">
                   Tanggal Selesai Event
                 </label>
@@ -798,10 +798,10 @@ export const StockCardTable: React.FC<StockCardTableProps> = ({
                   min={eventStartIso}
                   value={eventEndIso}
                   onChange={(e) => setEventEndIso(e.target.value)}
-                  className="w-full px-3 py-1.5 bg-white border border-slate-300 rounded-lg font-mono focus:outline-none focus:border-blue-600"
+                  className="w-full min-w-0 px-3 py-1.5 bg-white border border-slate-300 rounded-lg font-mono focus:outline-none focus:border-blue-600"
                 />
               </div>
-              <div className="md:col-span-2">
+              <div className="md:col-span-2 min-w-0">
                 <button
                   type="submit"
                   disabled={previewEventDays.length === 0}
@@ -815,7 +815,7 @@ export const StockCardTable: React.FC<StockCardTableProps> = ({
             {/* 2. Add 1 Specific Calendar Date */}
             <form
               onSubmit={handleDateSubmit}
-              className="pt-3 border-t border-slate-200 flex flex-wrap items-center gap-3"
+              className="pt-3 border-t border-slate-200 flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2.5 sm:gap-3"
             >
               <span className="font-medium text-slate-700">Tambah 1 tanggal tambahan:</span>
               <select
@@ -830,7 +830,7 @@ export const StockCardTable: React.FC<StockCardTableProps> = ({
                       | 'fisikDates'
                   )
                 }
-                className="px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg"
+                className="w-full sm:w-auto px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg"
               >
                 <option value="all">Semua Grup (DC+, IBT, OUT, FISIK)</option>
                 <option value="dcTambahanDates">ALOKASI DC TAMBAHAN</option>
@@ -843,21 +843,23 @@ export const StockCardTable: React.FC<StockCardTableProps> = ({
                 required
                 value={newDateIso}
                 onChange={(e) => setNewDateIso(e.target.value)}
-                className="px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg font-mono"
+                className="w-full sm:w-auto px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg font-mono"
               />
-              <button
-                type="submit"
-                className="px-3 py-1.5 bg-white text-slate-800 border border-slate-300 font-medium rounded-lg hover:bg-slate-100 whitespace-nowrap"
-              >
-                Tinjau Tanggal
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowDateForm(false)}
-                className="ml-auto px-2.5 py-1.5 text-slate-500 hover:text-slate-900"
-              >
-                Tutup
-              </button>
+              <div className="flex items-center gap-2 sm:ml-auto">
+                <button
+                  type="submit"
+                  className="flex-1 sm:flex-none px-3 py-1.5 bg-white text-slate-800 border border-slate-300 font-medium rounded-lg hover:bg-slate-100 whitespace-nowrap"
+                >
+                  Tinjau Tanggal
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowDateForm(false)}
+                  className="px-2.5 py-1.5 text-slate-500 hover:text-slate-900 whitespace-nowrap"
+                >
+                  Tutup
+                </button>
+              </div>
             </form>
           </div>
         )}
@@ -983,7 +985,7 @@ export const StockCardTable: React.FC<StockCardTableProps> = ({
                     </th>
                     <th
                       rowSpan={viewMode === 'full' ? 2 : 1}
-                      className="py-2.5 px-3 border-r border-slate-200 sticky left-[44px] z-40 bg-slate-50 min-w-[132px] shadow-[2px_0_4px_-2px_rgba(15,23,42,0.12)]"
+                      className="py-2.5 px-3 border-r border-slate-200 sm:sticky sm:left-[44px] sm:z-40 bg-slate-50 min-w-[132px] whitespace-nowrap sm:shadow-[2px_0_4px_-2px_rgba(15,23,42,0.12)]"
                     >
                       Barcode
                     </th>
@@ -1131,7 +1133,7 @@ export const StockCardTable: React.FC<StockCardTableProps> = ({
                 {/* Sub-header date row for Full View (click any date to change via calendar) */}
                 {viewMode === 'full' && (
                   <tr className="bg-slate-50/80 border-b border-slate-200 text-[11px] font-mono text-slate-500">
-                    <th className="py-1 px-1.5 border-r border-slate-200 text-right font-medium min-w-[78px]">
+                    <th className="py-1.5 px-2 border-r border-slate-200 text-right font-medium min-w-[96px] whitespace-nowrap">
                       {editingDateHeader?.group === 'dcAwalDate' ? (
                         <input
                           type="date"
@@ -1148,7 +1150,7 @@ export const StockCardTable: React.FC<StockCardTableProps> = ({
                             setEditingDateHeader(null);
                           }}
                           onBlur={() => setEditingDateHeader(null)}
-                          className="w-28 px-1 py-0.5 text-[11px] bg-white border border-blue-500 rounded font-mono text-slate-800"
+                          className="w-full min-w-[122px] max-w-[144px] px-1.5 py-0.5 text-[11px] bg-white border border-blue-500 rounded font-mono text-slate-800"
                         />
                       ) : (
                         <button
@@ -1160,7 +1162,7 @@ export const StockCardTable: React.FC<StockCardTableProps> = ({
                             })
                           }
                           title="Klik untuk pilih tanggal kalender"
-                          className="w-full text-right px-1 py-0.5 rounded hover:bg-blue-50 hover:text-blue-700 transition-colors"
+                          className="w-full text-right px-1 py-0.5 rounded hover:bg-blue-50 hover:text-blue-700 transition-colors whitespace-nowrap"
                         >
                           {dateConfig.dcAwalDate}
                         </button>
@@ -1169,7 +1171,7 @@ export const StockCardTable: React.FC<StockCardTableProps> = ({
                     {dateConfig.dcTambahanDates.map((d) => (
                       <th
                         key={`dc-${d}`}
-                        className="py-1 px-1.5 border-r border-slate-200 text-right font-medium min-w-[76px] group/date"
+                        className="py-1.5 px-2 border-r border-slate-200 text-right font-medium min-w-[96px] whitespace-nowrap group/date"
                       >
                         {editingDateHeader?.group === 'dcTambahanDates' &&
                         editingDateHeader.oldDate === d ? (
@@ -1188,7 +1190,7 @@ export const StockCardTable: React.FC<StockCardTableProps> = ({
                               setEditingDateHeader(null);
                             }}
                             onBlur={() => setEditingDateHeader(null)}
-                            className="w-28 px-1 py-0.5 text-[11px] bg-white border border-blue-500 rounded font-mono text-slate-800"
+                            className="w-full min-w-[122px] max-w-[144px] px-1.5 py-0.5 text-[11px] bg-white border border-blue-500 rounded font-mono text-slate-800"
                           />
                         ) : (
                           <div className="flex items-center justify-end gap-0.5">
@@ -1198,7 +1200,7 @@ export const StockCardTable: React.FC<StockCardTableProps> = ({
                                 setEditingDateHeader({ group: 'dcTambahanDates', oldDate: d })
                               }
                               title="Klik untuk ubah tanggal via kalender"
-                              className="px-1 py-0.5 rounded hover:bg-blue-50 hover:text-blue-700 transition-colors"
+                              className="px-1 py-0.5 rounded hover:bg-blue-50 hover:text-blue-700 transition-colors whitespace-nowrap"
                             >
                               {d}
                             </button>
@@ -1208,7 +1210,7 @@ export const StockCardTable: React.FC<StockCardTableProps> = ({
                                 onClick={() => onRemoveDateColumn('dcTambahanDates', d)}
                                 title={`Hapus tanggal ${d}`}
                                 aria-label={`Hapus kolom tanggal ${d}`}
-                                className="opacity-0 group-hover/date:opacity-100 text-slate-400 hover:text-red-600 p-0.5 transition-opacity"
+                                className="opacity-0 group-hover/date:opacity-100 text-slate-400 hover:text-red-600 p-0.5 transition-opacity shrink-0"
                               >
                                 <X className="w-3 h-3" />
                               </button>
@@ -1220,7 +1222,7 @@ export const StockCardTable: React.FC<StockCardTableProps> = ({
                     {dateConfig.ibtDates.map((d) => (
                       <th
                         key={`ibt-${d}`}
-                        className="py-1 px-1.5 border-r border-slate-200 text-right font-medium min-w-[76px] group/date"
+                        className="py-1.5 px-2 border-r border-slate-200 text-right font-medium min-w-[96px] whitespace-nowrap group/date"
                       >
                         {editingDateHeader?.group === 'ibtDates' &&
                         editingDateHeader.oldDate === d ? (
@@ -1235,7 +1237,7 @@ export const StockCardTable: React.FC<StockCardTableProps> = ({
                               setEditingDateHeader(null);
                             }}
                             onBlur={() => setEditingDateHeader(null)}
-                            className="w-28 px-1 py-0.5 text-[11px] bg-white border border-blue-500 rounded font-mono text-slate-800"
+                            className="w-full min-w-[122px] max-w-[144px] px-1.5 py-0.5 text-[11px] bg-white border border-blue-500 rounded font-mono text-slate-800"
                           />
                         ) : (
                           <div className="flex items-center justify-end gap-0.5">
@@ -1245,7 +1247,7 @@ export const StockCardTable: React.FC<StockCardTableProps> = ({
                                 setEditingDateHeader({ group: 'ibtDates', oldDate: d })
                               }
                               title="Klik untuk ubah tanggal via kalender"
-                              className="px-1 py-0.5 rounded hover:bg-blue-50 hover:text-blue-700 transition-colors"
+                              className="px-1 py-0.5 rounded hover:bg-blue-50 hover:text-blue-700 transition-colors whitespace-nowrap"
                             >
                               {d}
                             </button>
@@ -1255,7 +1257,7 @@ export const StockCardTable: React.FC<StockCardTableProps> = ({
                                 onClick={() => onRemoveDateColumn('ibtDates', d)}
                                 title={`Hapus tanggal ${d}`}
                                 aria-label={`Hapus kolom tanggal ${d}`}
-                                className="opacity-0 group-hover/date:opacity-100 text-slate-400 hover:text-red-600 p-0.5 transition-opacity"
+                                className="opacity-0 group-hover/date:opacity-100 text-slate-400 hover:text-red-600 p-0.5 transition-opacity shrink-0"
                               >
                                 <X className="w-3 h-3" />
                               </button>
@@ -1267,7 +1269,7 @@ export const StockCardTable: React.FC<StockCardTableProps> = ({
                     {dateConfig.outDates.map((d) => (
                       <th
                         key={`out-${d}`}
-                        className="py-1 px-1.5 border-r border-slate-200 text-right font-medium bg-amber-50/30 min-w-[76px] group/date"
+                        className="py-1.5 px-2 border-r border-slate-200 text-right font-medium bg-amber-50/30 min-w-[96px] whitespace-nowrap group/date"
                       >
                         {editingDateHeader?.group === 'outDates' &&
                         editingDateHeader.oldDate === d ? (
@@ -1282,7 +1284,7 @@ export const StockCardTable: React.FC<StockCardTableProps> = ({
                               setEditingDateHeader(null);
                             }}
                             onBlur={() => setEditingDateHeader(null)}
-                            className="w-28 px-1 py-0.5 text-[11px] bg-white border border-blue-500 rounded font-mono text-slate-800"
+                            className="w-full min-w-[122px] max-w-[144px] px-1.5 py-0.5 text-[11px] bg-white border border-blue-500 rounded font-mono text-slate-800"
                           />
                         ) : (
                           <div className="flex items-center justify-end gap-0.5">
@@ -1292,7 +1294,7 @@ export const StockCardTable: React.FC<StockCardTableProps> = ({
                                 setEditingDateHeader({ group: 'outDates', oldDate: d })
                               }
                               title="Klik untuk ubah tanggal via kalender"
-                              className="px-1 py-0.5 rounded hover:bg-amber-100/70 hover:text-amber-900 transition-colors"
+                              className="px-1 py-0.5 rounded hover:bg-amber-100/70 hover:text-amber-900 transition-colors whitespace-nowrap"
                             >
                               {d}
                             </button>
@@ -1302,7 +1304,7 @@ export const StockCardTable: React.FC<StockCardTableProps> = ({
                                 onClick={() => onRemoveDateColumn('outDates', d)}
                                 title={`Hapus tanggal ${d}`}
                                 aria-label={`Hapus kolom tanggal ${d}`}
-                                className="opacity-0 group-hover/date:opacity-100 text-slate-400 hover:text-red-600 p-0.5 transition-opacity"
+                                className="opacity-0 group-hover/date:opacity-100 text-slate-400 hover:text-red-600 p-0.5 transition-opacity shrink-0"
                               >
                                 <X className="w-3 h-3" />
                               </button>
@@ -1314,7 +1316,7 @@ export const StockCardTable: React.FC<StockCardTableProps> = ({
                     {fisikDates.map((d) => (
                       <th
                         key={`fisik-${d}`}
-                        className="py-1 px-1.5 border-r border-slate-200 text-right font-medium bg-sky-50/40 min-w-[76px] group/date"
+                        className="py-1.5 px-2 border-r border-slate-200 text-right font-medium bg-sky-50/40 min-w-[96px] whitespace-nowrap group/date"
                       >
                         {editingDateHeader?.group === 'fisikDates' &&
                         editingDateHeader.oldDate === d ? (
@@ -1333,7 +1335,7 @@ export const StockCardTable: React.FC<StockCardTableProps> = ({
                               setEditingDateHeader(null);
                             }}
                             onBlur={() => setEditingDateHeader(null)}
-                            className="w-28 px-1 py-0.5 text-[11px] bg-white border border-blue-500 rounded font-mono text-slate-800"
+                            className="w-full min-w-[122px] max-w-[144px] px-1.5 py-0.5 text-[11px] bg-white border border-blue-500 rounded font-mono text-slate-800"
                           />
                         ) : (
                           <div className="flex items-center justify-end gap-0.5">
@@ -1343,7 +1345,7 @@ export const StockCardTable: React.FC<StockCardTableProps> = ({
                                 setEditingDateHeader({ group: 'fisikDates', oldDate: d })
                               }
                               title="Klik untuk ubah tanggal Fisik via kalender"
-                              className="px-1 py-0.5 rounded hover:bg-sky-100/80 hover:text-sky-900 transition-colors"
+                              className="px-1 py-0.5 rounded hover:bg-sky-100/80 hover:text-sky-900 transition-colors whitespace-nowrap"
                             >
                               {d}
                             </button>
@@ -1353,7 +1355,7 @@ export const StockCardTable: React.FC<StockCardTableProps> = ({
                                 onClick={() => onRemoveDateColumn('fisikDates', d)}
                                 title={`Hapus tanggal Fisik ${d}`}
                                 aria-label={`Hapus kolom tanggal Fisik ${d}`}
-                                className="opacity-0 group-hover/date:opacity-100 text-slate-400 hover:text-red-600 p-0.5 transition-opacity"
+                                className="opacity-0 group-hover/date:opacity-100 text-slate-400 hover:text-red-600 p-0.5 transition-opacity shrink-0"
                               >
                                 <X className="w-3 h-3" />
                               </button>
@@ -1375,7 +1377,7 @@ export const StockCardTable: React.FC<StockCardTableProps> = ({
                     <td className="py-2 px-3 border-r border-slate-200 sticky left-0 z-10 bg-white group-hover:bg-slate-50 w-11 min-w-[44px] text-center font-mono tabular-nums text-slate-500">
                       {item.no}
                     </td>
-                    <td className="py-2 px-3 border-r border-slate-200 sticky left-[44px] z-10 bg-white group-hover:bg-slate-50 min-w-[132px] font-mono tabular-nums text-slate-700 shadow-[2px_0_4px_-2px_rgba(15,23,42,0.12)]">
+                    <td className="py-2 px-3 border-r border-slate-200 sm:sticky sm:left-[44px] sm:z-10 bg-white group-hover:bg-slate-50 min-w-[132px] whitespace-nowrap font-mono tabular-nums text-slate-700 sm:shadow-[2px_0_4px_-2px_rgba(15,23,42,0.12)]">
                       {item.barcode || '—'}
                     </td>
                     <td className="py-2 px-3 border-r border-slate-200 font-mono tabular-nums text-slate-700">
@@ -1732,7 +1734,7 @@ export const StockCardTable: React.FC<StockCardTableProps> = ({
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">Barcode</label>
                 <input

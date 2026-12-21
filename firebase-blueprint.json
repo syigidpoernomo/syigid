@@ -997,6 +997,10 @@
         "dateConfig": { "type": "object", "description": "Active event name, start/end dates, and column slot arrays." },
         "featureSettings": { "type": "object", "description": "Global feature toggles controlled by Super Admin / Supervisor." },
         "navOrder": { "type": "array", "description": "Ordered tab keys (max 20)." },
+        "pinConfig": {
+          "type": "object",
+          "description": "Global application PIN lock configuration managed exclusively by SUPER_ADMIN and synced across all devices and accounts."
+        },
         "orgScope": { "type": "string", "enum": ["kartustok-internal"] },
         "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "createdAt": { "type": "string", "format": "date-time" },

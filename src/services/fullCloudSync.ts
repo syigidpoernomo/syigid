@@ -38,6 +38,14 @@ export type OpsRecordType =
   | 'BOOTH_OPNAME'
   | 'BOOTH_RECEIPT';
 
+export interface CloudPinConfig {
+  enabled: boolean;
+  pinHash: string;
+  isDefaultPin: boolean;
+  updatedAt: string;
+  updatedByName?: string;
+}
+
 export interface CloudWorkspaceSettings {
   dateConfig: DateColumnsConfig;
   featureSettings: {
@@ -47,6 +55,7 @@ export interface CloudWorkspaceSettings {
     enableFinalStockMenu: boolean;
   };
   navOrder?: string[];
+  pinConfig?: CloudPinConfig;
 }
 
 export interface OpsRecordsBundle {
@@ -198,6 +207,27 @@ export function subscribeWorkspaceSettings(
         callbacks.onData(null, true);
         return;
       }
+      const rawPin = data.pinConfig as Record<string, unknown> | undefined;
+      const parsedPin: CloudPinConfig | undefined =
+        rawPin &&
+        typeof rawPin.enabled === 'boolean' &&
+        typeof rawPin.pinHash === 'string' &&
+        rawPin.pinHash.length >= 8
+          ? {
+              enabled: rawPin.enabled,
+              pinHash: rawPin.pinHash.slice(0, 128),
+              isDefaultPin: Boolean(rawPin.isDefaultPin),
+              updatedAt:
+                typeof rawPin.updatedAt === 'string' && rawPin.updatedAt.length >= 8
+                  ? rawPin.updatedAt.slice(0, 40)
+                  : new Date().toISOString(),
+              updatedByName:
+                typeof rawPin.updatedByName === 'string' && rawPin.updatedByName.trim()
+                  ? rawPin.updatedByName.trim().slice(0, 120)
+                  : undefined,
+            }
+          : undefined;
+
       callbacks.onData(
         {
           dateConfig: data.dateConfig as DateColumnsConfig,
@@ -210,6 +240,7 @@ export function subscribeWorkspaceSettings(
           navOrder: Array.isArray(data.navOrder)
             ? data.navOrder.map(String).filter(Boolean).slice(0, 20)
             : undefined,
+          pinConfig: parsedPin,
         },
         true
       );
@@ -266,6 +297,62 @@ export async function saveWorkspaceSettings(
         dateConfig: cleanDates,
         featureSettings: cleanFeatures,
         navOrder: cleanNav,
+        updatedByUid: profile.uid,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+/**
+ * Save global application PIN lock config to Firestore (SUPER_ADMIN only).
+ * Syncs immediately in real-time to all accounts and devices.
+ */
+export async function saveCloudPinConfig(
+  profile: UserProfile,
+  pinConfig: CloudPinConfig,
+  fallbackWorkspace: Pick<CloudWorkspaceSettings, 'dateConfig' | 'featureSettings' | 'navOrder'>,
+  docExists: boolean
+): Promise<void> {
+  if (!profile.isActive || profile.role !== 'SUPER_ADMIN') {
+    throw new Error('Hanya Admin Utama (SUPER_ADMIN) yang dapat mengubah PIN kunci global.');
+  }
+  const path = 'workspaceSettings/default';
+  const ref = doc(db, 'workspaceSettings', 'default');
+  const cleanPin: CloudPinConfig = {
+    enabled: Boolean(pinConfig.enabled),
+    pinHash: String(pinConfig.pinHash).slice(0, 128),
+    isDefaultPin: Boolean(pinConfig.isDefaultPin),
+    updatedAt:
+      typeof pinConfig.updatedAt === 'string' && pinConfig.updatedAt.length >= 8
+        ? pinConfig.updatedAt.slice(0, 40)
+        : new Date().toISOString(),
+    updatedByName: clampString(pinConfig.updatedByName || profile.displayName || 'Admin', 120),
+  };
+
+  try {
+    if (!docExists) {
+      await setDoc(ref, {
+        id: 'default',
+        dateConfig: stripUndefinedDeep(fallbackWorkspace.dateConfig),
+        featureSettings: {
+          enableRoleMode: Boolean(fallbackWorkspace.featureSettings.enableRoleMode),
+          enableTransporterMenu: Boolean(fallbackWorkspace.featureSettings.enableTransporterMenu),
+          enableSohAndVariance: Boolean(fallbackWorkspace.featureSettings.enableSohAndVariance),
+          enableFinalStockMenu: Boolean(fallbackWorkspace.featureSettings.enableFinalStockMenu),
+        },
+        navOrder: (fallbackWorkspace.navOrder || []).filter(Boolean).slice(0, 20),
+        pinConfig: cleanPin,
+        orgScope: ORG_SCOPE,
+        updatedByUid: profile.uid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(ref, {
+        pinConfig: cleanPin,
         updatedByUid: profile.uid,
         updatedAt: serverTimestamp(),
       });

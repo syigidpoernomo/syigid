@@ -469,7 +469,7 @@ export const ShipmentQrScannerModal: React.FC<ShipmentQrScannerModalProps> = ({
               </div>
 
               <div className="p-4 space-y-3 text-xs">
-                <div className="grid grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <div className="text-[11px] text-slate-500">Transporter</div>
                     <div className="font-semibold text-slate-900 mt-0.5 flex items-center gap-1.5">

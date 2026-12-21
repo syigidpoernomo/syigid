@@ -148,6 +148,7 @@ import {
   purgeOpsRecordsByTypes,
   purgeOtherStockRecords,
   resetCloudStockRecords,
+  saveCloudPinConfig,
   saveWorkspaceSettings,
   subscribeOpsRecords,
   subscribeStockRecords,
@@ -362,6 +363,7 @@ export default function App() {
   const [authReady, setAuthReady] = useState(false);
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [allowLocalWithoutLogin, setAllowLocalWithoutLogin] = useState(false);
+  const [showLobbyEditor, setShowLobbyEditor] = useState(false);
   const [signingIn, setSigningIn] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
@@ -373,9 +375,11 @@ export default function App() {
   const [cloudTransfers, setCloudTransfers] = useState<TransferDocument[]>([]);
   const prevCloudShipmentIdsRef = React.useRef<Set<string>>(new Set());
 
-  // PIN Authority / Security Lock State
+  // PIN Authority / Security Lock State (1 shared global PIN controlled by SUPER_ADMIN via Firestore)
   const [pinConfig, setPinConfig] = useState<PinAuthorityConfig>(() => loadPinConfig());
   const [isAuthorityUnlocked, setIsAuthorityUnlocked] = useState(false);
+  const [isSavingPinConfig, setIsSavingPinConfig] = useState(false);
+  const [pinSaveError, setPinSaveError] = useState<string | null>(null);
   const [pinModal, setPinModal] = useState<{
     open: boolean;
     mode: 'verify' | 'settings';
@@ -436,6 +440,7 @@ export default function App() {
   );
 
   const openPinSettings = useCallback(() => {
+    setPinSaveError(null);
     setPinModal({
       open: true,
       mode: 'settings',
@@ -460,10 +465,58 @@ export default function App() {
     });
   }, []);
 
-  const handleUpdatePinConfig = useCallback((next: PinAuthorityConfig) => {
-    setPinConfig(next);
-    savePinConfig(next);
-  }, []);
+  const wsSnapshotForPinRef = React.useRef<{
+    dateConfig: DateColumnsConfig;
+    featureSettings: {
+      enableRoleMode: boolean;
+      enableTransporterMenu: boolean;
+      enableSohAndVariance: boolean;
+      enableFinalStockMenu: boolean;
+    };
+    navOrder: TabKey[];
+  } | null>(null);
+
+  const handleUpdatePinConfig = useCallback(
+    async (next: PinAuthorityConfig) => {
+      setPinSaveError(null);
+      if (!userProfile || userProfile.role !== 'SUPER_ADMIN') {
+        const msg = 'Hanya Admin Utama (SUPER_ADMIN) yang dapat mengubah PIN kunci global.';
+        setPinSaveError(msg);
+        throw new Error(msg);
+      }
+      const enriched: PinAuthorityConfig = {
+        ...next,
+        updatedByName: userProfile.displayName || userProfile.email || 'Admin',
+      };
+      setIsSavingPinConfig(true);
+      try {
+        const fallbackWs = wsSnapshotForPinRef.current || {
+          dateConfig: DEFAULT_DATE_CONFIG,
+          featureSettings: {
+            enableRoleMode: true,
+            enableTransporterMenu: true,
+            enableSohAndVariance: true,
+            enableFinalStockMenu: true,
+          },
+          navOrder: DEFAULT_NAV_ORDER,
+        };
+        await saveCloudPinConfig(userProfile, enriched, fallbackWs, cloudWsExistsRef.current);
+        cloudWsExistsRef.current = true;
+        setPinConfig(enriched);
+        savePinConfig(enriched);
+      } catch (err) {
+        const msg =
+          err instanceof Error && err.message
+            ? err.message
+            : 'Gagal menyimpan PIN global ke cloud.';
+        setPinSaveError(msg);
+        throw new Error(msg);
+      } finally {
+        setIsSavingPinConfig(false);
+      }
+    },
+    [userProfile]
+  );
 
   // Stock Card State
   const [items, setItems] = useState<StockItem[]>(() =>
@@ -1047,6 +1100,17 @@ export default function App() {
             setNavOrder(normalizedNav);
             setDraftNavOrder(normalizedNav);
           }
+          if (remote.pinConfig) {
+            const syncedPin: PinAuthorityConfig = {
+              enabled: Boolean(remote.pinConfig.enabled),
+              pinHash: remote.pinConfig.pinHash,
+              isDefaultPin: Boolean(remote.pinConfig.isDefaultPin),
+              updatedAt: remote.pinConfig.updatedAt,
+              updatedByName: remote.pinConfig.updatedByName,
+            };
+            setPinConfig(syncedPin);
+            savePinConfig(syncedPin);
+          }
         } else {
           cloudWsHashRef.current = '';
           cloudWsDateHashRef.current = '';
@@ -1162,6 +1226,11 @@ export default function App() {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [authReady, profileUid, profileRole, profileActive, profileBoothKey]);
+
+  // Keep latest workspace snapshot ref for instant cloud PIN saves
+  useEffect(() => {
+    wsSnapshotForPinRef.current = { dateConfig, featureSettings, navOrder };
+  }, [dateConfig, featureSettings, navOrder]);
 
   // Push local workspaceSettings changes to Firestore (echo-loop safe, debounced)
   useEffect(() => {
@@ -4090,7 +4159,7 @@ export default function App() {
       const nowIso = new Date().toISOString();
       const qty = Math.max(0, Math.round(payload.qtyReceived));
       const newReceipt: BoothReceiptRecord = {
-        id: `brcp-out-${Date.now()}`,
+        id: `brcp-out-${outbound.id}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         referenceNo: outbound.referenceNo,
         boothId,
         boothName: booth?.name || outbound.targetBoothName || boothId,
@@ -4411,7 +4480,7 @@ export default function App() {
       };
 
       const logEntry: TrackingLog = {
-        id: `log-bth-${Date.now()}`,
+        id: `log-bth-${shipment.id}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         timestamp: nowIso,
         status: 'SELESAI',
         message: `Diterima ${booth?.name || 'Storage Booth'} (${receipt.receivedByName}) · +${totalReceivedQty} pcs`,
@@ -4505,7 +4574,7 @@ export default function App() {
 
       const isFromEvent = shipment.sourceStorage === 'STORAGE_EVENT';
       const boothRec: BoothReceiptRecord = {
-        id: `brcp-sh-${Date.now()}`,
+        id: `brcp-sh-${shipment.id}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         referenceNo: shipment.resi,
         boothId,
         boothName: booth?.name || shipment.destination.name || boothId,
@@ -4997,6 +5066,17 @@ export default function App() {
             {authError && <div className="text-[10px] text-red-600 px-1">{authError}</div>}
           </div>
         )}
+        <button
+          type="button"
+          onClick={() => {
+            onActionDone?.();
+            setShowLobbyEditor(true);
+          }}
+          className="w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-100 transition-colors"
+        >
+          <Eye className="w-3.5 h-3.5 text-slate-500" />
+          Edit Tampilan Lobby
+        </button>
       </div>
 
       {/* Event Module Settings (Admin / Supervisor Only) */}
@@ -5215,7 +5295,7 @@ export default function App() {
     );
   }
 
-  if ((!firebaseUser && !allowLocalWithoutLogin) || isPendingRole) {
+  if ((!firebaseUser && !allowLocalWithoutLogin) || isPendingRole || showLobbyEditor) {
     return (
       <>
         {mapsQuotaExceeded && (
@@ -5243,14 +5323,18 @@ export default function App() {
           eventName={dateConfig.eventName}
           onSignIn={() => void handleGoogleSignIn()}
           onSignOut={() => void handleGoogleSignOut()}
-          onContinueLocal={!firebaseUser ? () => setAllowLocalWithoutLogin(true) : undefined}
+          onContinueLocal={
+            !firebaseUser && !showLobbyEditor ? () => setAllowLocalWithoutLogin(true) : undefined
+          }
+          startInEditMode={showLobbyEditor}
+          onBackToApp={showLobbyEditor ? () => setShowLobbyEditor(false) : undefined}
         />
       </>
     );
   }
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col">
+    <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col overflow-x-clip">
       {/* Required Google Maps Platform Demo Key Quota Warning Banner */}
       {mapsQuotaExceeded && (
         <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm">
@@ -6325,9 +6409,15 @@ export default function App() {
         mode={pinModal.mode}
         config={pinConfig}
         isUnlocked={isAuthorityUnlocked}
+        canManagePin={userProfile?.role === 'SUPER_ADMIN'}
+        isSavingConfig={isSavingPinConfig}
+        configError={pinSaveError}
         singleActionOnly={pinModal.singleActionOnly}
         actionDescription={pinModal.actionDescription}
-        onClose={() => setPinModal({ open: false, mode: 'verify', singleActionOnly: false })}
+        onClose={() => {
+          setPinSaveError(null);
+          setPinModal({ open: false, mode: 'verify', singleActionOnly: false });
+        }}
         onVerified={handlePinVerified}
         onUpdateConfig={handleUpdatePinConfig}
         onLockSession={() => setIsAuthorityUnlocked(false)}

@@ -634,13 +634,27 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidOptionalPinConfig(data) {
+      return !('pinConfig' in data) || data.pinConfig == null || (
+        data.pinConfig is map &&
+        data.pinConfig.keys().hasAll(['enabled', 'pinHash', 'isDefaultPin', 'updatedAt']) &&
+        data.pinConfig.keys().hasOnly(['enabled', 'pinHash', 'isDefaultPin', 'updatedAt', 'updatedByName']) &&
+        data.pinConfig.enabled is bool &&
+        data.pinConfig.pinHash is string && data.pinConfig.pinHash.size() >= 8 && data.pinConfig.pinHash.size() <= 128 &&
+        data.pinConfig.isDefaultPin is bool &&
+        data.pinConfig.updatedAt is string && data.pinConfig.updatedAt.size() >= 8 && data.pinConfig.updatedAt.size() <= 40 &&
+        (!('updatedByName' in data.pinConfig) || data.pinConfig.updatedByName == null || (data.pinConfig.updatedByName is string && data.pinConfig.updatedByName.size() <= 120))
+      );
+    }
+
     function isValidWorkspaceSettings(data) {
       return data.keys().hasAll(['id', 'dateConfig', 'featureSettings', 'orgScope', 'updatedByUid', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['id', 'dateConfig', 'featureSettings', 'navOrder', 'orgScope', 'updatedByUid', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'dateConfig', 'featureSettings', 'navOrder', 'pinConfig', 'orgScope', 'updatedByUid', 'createdAt', 'updatedAt']) &&
         isValidId(data.id) && data.id.size() <= 64 &&
         data.dateConfig is map && data.dateConfig.size() <= 20 &&
         data.featureSettings is map && data.featureSettings.size() <= 20 &&
         (!('navOrder' in data) || data.navOrder == null || isValidStringList(data.navOrder, 20, 48)) &&
+        isValidOptionalPinConfig(data) &&
         isValidOrgScope(data.orgScope) &&
         isValidId(data.updatedByUid) &&
         data.createdAt is timestamp &&
@@ -1374,7 +1388,7 @@ service cloud.firestore {
         incoming().updatedByUid == request.auth.uid &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
-        (isSuperAdmin() || isSupervisorEvent());
+        (isSuperAdmin() || (isSupervisorEvent() && (!('pinConfig' in incoming()) || incoming().pinConfig == null)));
 
       allow update: if isVerified() &&
         isValidId(settingId) &&
@@ -1384,7 +1398,9 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         incoming().updatedByUid == request.auth.uid && (
-          ((isSuperAdmin() || isSupervisorEvent()) &&
+          (isSuperAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['dateConfig', 'featureSettings', 'navOrder', 'pinConfig', 'updatedByUid', 'updatedAt'])) ||
+          (isSupervisorEvent() &&
             incoming().diff(existing()).affectedKeys().hasOnly(['dateConfig', 'featureSettings', 'navOrder', 'updatedByUid', 'updatedAt'])) ||
           (isCentralWarehouseOrSupervisor() &&
             incoming().diff(existing()).affectedKeys().hasOnly(['dateConfig', 'updatedByUid', 'updatedAt']))

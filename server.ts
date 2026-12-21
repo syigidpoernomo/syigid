@@ -90,15 +90,27 @@ async function createServer() {
     res.json({ ok: true });
   });
 
+  // Short cooldown cache when Maps Static API is not activated/blocked on the project key, preventing repeated 403 upstream spam
+  let staticMapUnavailableCache: {
+    expiresAt: number;
+    errorCode: string;
+    error: string;
+    activationUrl?: string;
+  } | null = null;
+  const STATIC_MAP_COOLDOWN_MS = 5 * 60 * 1000;
+  const STATIC_MAP_ACTIVATION_URL =
+    'https://console.cloud.google.com/apis/library/static-maps-backend.googleapis.com';
+
   // 0. Google Maps Static API proxy for Transporter route PNG/PDF export (avoids canvas CORS taint; never cached permanently)
   app.post('/api/maps/static-route', async (req: Request, res: Response) => {
     try {
       const apiKey =
         process.env.VITE_GOOGLE_MAPS_API_KEY || process.env.GOOGLE_MAPS_API_KEY || '';
       if (!apiKey) {
-        return res.status(503).json({
+        return res.status(200).json({
+          available: false,
           error: 'Google Maps API Key belum dikonfigurasi di server.',
-          code: 'NO_API_KEY',
+          errorCode: 'NO_API_KEY',
         });
       }
 
@@ -111,6 +123,7 @@ async function createServer() {
         currentLng,
         encodedPolyline,
         maptype = 'roadmap',
+        forceRefresh = false,
       } = req.body as {
         originLat?: number;
         originLng?: number;
@@ -120,6 +133,7 @@ async function createServer() {
         currentLng?: number;
         encodedPolyline?: string;
         maptype?: string;
+        forceRefresh?: boolean;
       };
 
       const isValidLat = (v: unknown): v is number =>
@@ -138,6 +152,18 @@ async function createServer() {
         });
       }
 
+      if (forceRefresh) {
+        staticMapUnavailableCache = null;
+      } else if (staticMapUnavailableCache && Date.now() < staticMapUnavailableCache.expiresAt) {
+        return res.status(200).json({
+          available: false,
+          error: staticMapUnavailableCache.error,
+          errorCode: staticMapUnavailableCache.errorCode,
+          activationUrl: staticMapUnavailableCache.activationUrl,
+          quotaExceeded: false,
+        });
+      }
+
       const safeMapType =
         maptype === 'hybrid' || maptype === 'satellite' || maptype === 'terrain'
           ? maptype
@@ -151,7 +177,6 @@ async function createServer() {
         language: 'id',
         region: 'ID',
         key: apiKey,
-        solution_id: 'gmp_mcp_codeassist_v1_aistudio',
       });
 
       const oCoord = `${originLat.toFixed(6)},${originLng.toFixed(6)}`;
@@ -179,31 +204,97 @@ async function createServer() {
         params.append('path', `color:0x1d4ed8ff|weight:4|geodesic:true|${oCoord}|${dCoord}`);
       }
 
+      // Forward browser Referer/Origin when present so HTTP-referrer-restricted Maps API keys can authenticate
+      const upstreamHeaders: Record<string, string> = {};
+      const rawRef = String(req.headers.referer || req.headers.origin || '').trim();
+      if (/^https?:\/\//i.test(rawRef)) {
+        upstreamHeaders.Referer = rawRef;
+      }
+
       const staticUrl = `https://maps.googleapis.com/maps/api/staticmap?${params.toString()}`;
-      const upstream = await fetch(staticUrl);
+      const upstream = await fetch(staticUrl, { headers: upstreamHeaders });
 
       if (!upstream.ok) {
-        const errText = await upstream.text().catch(() => '');
+        const rawErrText = await upstream.text().catch(() => '');
+        const safeErrText = rawErrText.split(apiKey).join('[REDACTED]').trim();
+        const lowerErr = safeErrText.toLowerCase();
         const quotaHit =
           upstream.status === 429 ||
-          errText.toLowerCase().includes('quota') ||
-          errText.includes('OVER_QUERY_LIMIT');
-        return res.status(upstream.status === 429 ? 429 : 502).json({
-          error: quotaHit
-            ? 'Kuota Google Maps Static API sedang penuh.'
-            : 'Maps Static API belum aktif atau menolak permintaan pada API key ini.',
-          quotaExceeded: quotaHit,
+          lowerErr.includes('quota') ||
+          safeErrText.includes('OVER_QUERY_LIMIT');
+        const isRefererBlocked =
+          lowerErr.includes('referer') || lowerErr.includes('referrer');
+        const isApiNotEnabled =
+          lowerErr.includes('not activated') ||
+          lowerErr.includes('not authorized') ||
+          lowerErr.includes('static-maps-backend');
+        const isBillingError = lowerErr.includes('billing');
+
+        if (quotaHit) {
+          return res.status(429).json({
+            available: false,
+            error: 'Kuota Google Maps Static API sedang penuh.',
+            errorCode: 'QUOTA',
+            quotaExceeded: true,
+            status: upstream.status,
+          });
+        }
+
+        let errorCode = `HTTP_${upstream.status}`;
+        let userMessage = 'Gambar peta statis belum tersedia dari Google Maps saat ini.';
+        let activationUrl: string | undefined;
+
+        if (isRefererBlocked) {
+          errorCode = 'REFERER_BLOCKED';
+          userMessage =
+            'API key membatasi akses server proxy untuk gambar statis (pembatasan HTTP Referrer).';
+        } else if (isApiNotEnabled) {
+          errorCode = 'API_NOT_ACTIVATED';
+          userMessage =
+            'Maps Static API belum diaktifkan pada proyek Google Cloud API key Anda.';
+          activationUrl = STATIC_MAP_ACTIVATION_URL;
+        } else if (isBillingError) {
+          errorCode = 'BILLING';
+          userMessage =
+            'Billing belum aktif pada proyek Google Cloud untuk Maps Static API.';
+        }
+
+        // Cache known configuration blocks briefly so the client uses the live interactive map smoothly without spamming Google/logs
+        if (isApiNotEnabled || isRefererBlocked || isBillingError) {
+          staticMapUnavailableCache = {
+            expiresAt: Date.now() + STATIC_MAP_COOLDOWN_MS,
+            errorCode,
+            error: userMessage,
+            activationUrl,
+          };
+          return res.status(200).json({
+            available: false,
+            error: userMessage,
+            errorCode,
+            activationUrl,
+            quotaExceeded: false,
+          });
+        }
+
+        return res.status(502).json({
+          available: false,
+          error: userMessage,
+          errorCode,
+          quotaExceeded: false,
           status: upstream.status,
         });
       }
 
       const contentType = upstream.headers.get('content-type') || 'image/png';
       if (!contentType.startsWith('image/')) {
-        return res.status(502).json({
+        return res.status(200).json({
+          available: false,
           error: 'Google Maps Static API tidak mengembalikan gambar peta.',
+          errorCode: 'INVALID_CONTENT_TYPE',
         });
       }
 
+      staticMapUnavailableCache = null;
       const arrayBuf = await upstream.arrayBuffer();
       res.setHeader('Content-Type', contentType);
       res.setHeader('Cache-Control', 'no-store');
