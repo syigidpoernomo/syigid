@@ -2180,6 +2180,52 @@ export async function updateUserRoleAndBooths(
   }
 }
 
+export async function deleteUserAccount(
+  adminProfile: UserProfile,
+  targetUser: UserProfile
+): Promise<void> {
+  if (adminProfile.role !== 'SUPER_ADMIN') {
+    throw new Error('Hanya Admin Utama yang dapat menghapus akun tim.');
+  }
+  if (targetUser.uid === adminProfile.uid) {
+    throw new Error('Tidak dapat menghapus akun Anda sendiri.');
+  }
+  if (targetUser.role === 'SUPER_ADMIN') {
+    throw new Error('Akun Admin Utama tidak dapat dihapus langsung.');
+  }
+
+  const path = `users/${targetUser.uid}`;
+  try {
+    await deleteDoc(doc(db, 'users', targetUser.uid));
+
+    const logId = toSafeId(`log-userdel-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, 100);
+    await setDoc(doc(db, 'auditLogs', logId), {
+      id: logId,
+      actionType: 'ROLE_CHANGE',
+      locationId: DEFAULT_EVENT_WAREHOUSE_ID,
+      locationName: 'Manajemen Akses Tim',
+      productId: '',
+      productName: '',
+      referenceDocNumber: targetUser.uid.slice(0, 12),
+      deltaPhysical: 0,
+      deltaInTransit: 0,
+      afterPhysical: 0,
+      afterInTransit: 0,
+      actorUid: adminProfile.uid,
+      actorName: clampString(adminProfile.displayName, 120, 'Admin'),
+      actorRole: adminProfile.role,
+      reason: clampString(
+        `Akun ${targetUser.displayName} (${targetUser.email}, role ${targetUser.role}) dihapus dari daftar tim`,
+        400
+      ),
+      orgScope: ORG_SCOPE,
+      timestamp: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
 /**
  * Direct bypass dispatch from Storage Toko -> Storage Booth (skipping Storage Event)
  * triggered from Barang Keluar. Ensures product and Toko balance exist before atomic dispatch.

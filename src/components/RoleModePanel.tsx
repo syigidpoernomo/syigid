@@ -34,6 +34,7 @@ import {
   createBoothLocation,
   createMultipleBooths,
   deleteBoothLocation,
+  deleteUserAccount,
   updateLocationDetails,
   updateUserRoleAndBooths,
 } from '../services/multiStorageService';
@@ -850,8 +851,9 @@ export const RoleModePanel: React.FC<RoleModePanelProps> = ({
                 <div className="p-4 bg-slate-50/70 text-xs text-slate-600">
                   Setiap staf yang login dari HP menggunakan Google otomatis muncul di sini. Anda
                   dapat mengubah <strong>Nama Tampilan</strong>, memilih <strong>Role</strong>,
-                  mengatur status <strong>Aktif</strong>, dan mencentang <strong>Booth</strong>{' '}
-                  (khusus PIC Booth), lalu klik <strong>Tinjau &amp; Simpan</strong>.
+                  mengatur status <strong>Aktif</strong>, mencentang <strong>Booth</strong>{' '}
+                  (khusus PIC Booth), mencabut role, atau menghapus akun yang sudah tidak terpakai
+                  via tombol <strong>Hapus Akun</strong>.
                 </div>
 
                 {sortedUsers.map((u) => {
@@ -986,6 +988,46 @@ export const RoleModePanel: React.FC<RoleModePanelProps> = ({
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                               Hapus Role
+                            </button>
+                          )}
+
+                          {!isSelf && u.role !== 'SUPER_ADMIN' && (
+                            <button
+                              type="button"
+                              disabled={!!busyMsg}
+                              onClick={() => {
+                                setReviewPayload({
+                                  title: 'Hapus Akun dari Daftar Tim',
+                                  question: 'Yakin ingin menghapus akun ini?',
+                                  subtitle: `Akun ${u.displayName} (${u.email}) akan dihapus permanen dari daftar Role Mode. Jika pemilik akun Google ini login lagi nanti, statusnya akan kembali menjadi Menunggu Persetujuan.`,
+                                  metadata: [
+                                    { label: 'Nama Tampilan', value: u.displayName, emphasis: true },
+                                    { label: 'Email', value: u.email },
+                                    { label: 'Role Saat Ini', value: roleLabels[u.role] },
+                                  ],
+                                  confirmTone: 'red',
+                                  confirmLabel: 'Ya, Hapus Akun',
+                                  onConfirm: async () => {
+                                    setReviewPayload(null);
+                                    await runAction(
+                                      `Menghapus akun ${u.displayName}...`,
+                                      async () => {
+                                        await deleteUserAccount(userProfile, u);
+                                        setRoleDrafts((prev) => {
+                                          const next = { ...prev };
+                                          delete next[u.uid];
+                                          return next;
+                                        });
+                                      },
+                                      `Akun ${u.displayName} berhasil dihapus dari daftar tim.`
+                                    );
+                                  },
+                                });
+                              }}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-white bg-red-700 border border-red-700 rounded-lg hover:bg-red-800 disabled:opacity-40 whitespace-nowrap"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              Hapus Akun
                             </button>
                           )}
 

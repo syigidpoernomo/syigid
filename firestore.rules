@@ -746,7 +746,12 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt']))
         );
 
-      allow delete: if false;
+      allow delete: if isVerified() &&
+        isValidId(uid) &&
+        existing().orgScope == 'kartustok-internal' &&
+        isSuperAdmin() &&
+        !isOwner(uid) &&
+        existing().role != 'SUPER_ADMIN';
     }
 
     // =========================================================================
