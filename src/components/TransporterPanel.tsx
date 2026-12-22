@@ -790,6 +790,114 @@ const TransporterWorkspace: React.FC<TransporterPanelProps & { hasMapsKey: boole
     return Array.from(picked.values());
   }, [draftOutbound, unlinkedOutbounds, attachedOutboundIds]);
 
+  const outboundDocGroups = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        referenceNo: string;
+        items: OutboundRecord[];
+        recipients: string[];
+        totalQty: number;
+      }
+    >();
+    for (const o of unlinkedOutbounds) {
+      const key = o.referenceNo?.trim() || 'TANPA-REF';
+      const existing = map.get(key);
+      if (existing) {
+        existing.items.push(o);
+        existing.totalQty += Number(o.qty) || 0;
+        if (o.recipient?.trim() && !existing.recipients.includes(o.recipient.trim())) {
+          existing.recipients.push(o.recipient.trim());
+        }
+      } else {
+        map.set(key, {
+          referenceNo: key,
+          items: [o],
+          recipients: o.recipient?.trim() ? [o.recipient.trim()] : [],
+          totalQty: Number(o.qty) || 0,
+        });
+      }
+    }
+    return Array.from(map.values());
+  }, [unlinkedOutbounds]);
+
+  const selectedDocGroups = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        referenceNo: string;
+        items: OutboundRecord[];
+        recipients: string[];
+        totalQty: number;
+      }
+    >();
+    for (const o of selectedOutboundsForShipment) {
+      const key = o.referenceNo?.trim() || 'TANPA-REF';
+      const existing = map.get(key);
+      if (existing) {
+        existing.items.push(o);
+        existing.totalQty += Number(o.qty) || 0;
+        if (o.recipient?.trim() && !existing.recipients.includes(o.recipient.trim())) {
+          existing.recipients.push(o.recipient.trim());
+        }
+      } else {
+        map.set(key, {
+          referenceNo: key,
+          items: [o],
+          recipients: o.recipient?.trim() ? [o.recipient.trim()] : [],
+          totalQty: Number(o.qty) || 0,
+        });
+      }
+    }
+    return Array.from(map.values());
+  }, [selectedOutboundsForShipment]);
+
+  const allUnlinkedSelected =
+    unlinkedOutbounds.length > 0 &&
+    unlinkedOutbounds.every((o) => selectedOutboundsForShipment.some((sel) => sel.id === o.id));
+
+  const handleToggleSelectAllOutbounds = () => {
+    if (allUnlinkedSelected) {
+      setAttachedOutboundIds([]);
+      if (draftOutbound) onClearDraftOutbound();
+      return;
+    }
+    const allIds = unlinkedOutbounds.map((o) => o.id);
+    setAttachedOutboundIds(allIds);
+    if (!destText.trim()) {
+      const uniqueRecipients = Array.from(
+        new Set(unlinkedOutbounds.map((o) => o.recipient?.trim()).filter(Boolean))
+      );
+      if (uniqueRecipients.length === 1) {
+        setDestText(uniqueRecipients[0]);
+      } else if (uniqueRecipients.length > 1) {
+        setDestText(uniqueRecipients.join(', '));
+      }
+    }
+  };
+
+  const handleToggleDocGroup = (groupItems: OutboundRecord[]) => {
+    const groupIds = groupItems.map((it) => it.id);
+    const groupIdSet = new Set(groupIds);
+    const isAllChecked = groupIds.every((id) =>
+      selectedOutboundsForShipment.some((sel) => sel.id === id)
+    );
+    if (isAllChecked) {
+      setAttachedOutboundIds((prev) => prev.filter((id) => !groupIdSet.has(id)));
+      if (draftOutbound && groupIdSet.has(draftOutbound.id)) onClearDraftOutbound();
+    } else {
+      setAttachedOutboundIds((prev) => {
+        const next = new Set(prev);
+        groupIds.forEach((id) => next.add(id));
+        return Array.from(next);
+      });
+      if (!destText.trim()) {
+        const firstRecipient = groupItems.find((it) => it.recipient?.trim())?.recipient?.trim();
+        if (firstRecipient) setDestText(firstRecipient);
+      }
+    }
+  };
+
   const openSuratJalanForShipment = useCallback(
     (shipment: CourierShipment) => {
       setSuratJalanDoc(
@@ -1104,20 +1212,28 @@ const TransporterWorkspace: React.FC<TransporterPanelProps & { hasMapsKey: boole
           label: 'Muatan Barang',
           value:
             newShipment.itemsSummary && newShipment.itemsSummary.length > 0
-              ? `${newShipment.itemsSummary.length} baris · ${totalAttachedQty.toLocaleString('id-ID')} pcs`
+              ? `${selectedDocGroups.length} dokumen · ${newShipment.itemsSummary.length} baris · ${totalAttachedQty.toLocaleString('id-ID')} pcs`
               : 'Tanpa lampiran barang keluar',
         },
+        ...(selectedDocGroups.length > 0
+          ? [
+              {
+                label: 'Surat Jalan Terlampir',
+                value: selectedDocGroups.map((g) => g.referenceNo).join(', '),
+              },
+            ]
+          : []),
         {
           label: 'Jarak Tempuh',
           value: distanceKm !== undefined ? `${formatKm(distanceKm)} km` : 'Belum dihitung',
           emphasis: distanceKm !== undefined,
         },
       ],
-      items: (newShipment.itemsSummary || []).map((it) => ({
+      items: selectedOutboundsForShipment.map((it) => ({
         skuLabel: it.namaBarang,
-        codeLabel: it.plu ? `PLU ${it.plu}` : undefined,
+        codeLabel: [it.referenceNo, it.plu ? `PLU ${it.plu}` : ''].filter(Boolean).join(' · '),
         qtyLabel: `${it.qty.toLocaleString('id-ID')} pcs`,
-        extraLabel: 'Ikut kiriman',
+        extraLabel: it.recipient || 'Ikut kiriman',
       })),
       onConfirm: () => {
         onCreateShipment(newShipment);
@@ -1464,87 +1580,151 @@ const TransporterWorkspace: React.FC<TransporterPanelProps & { hasMapsKey: boole
 
         {(selectedOutboundsForShipment.length > 0 || unlinkedOutbounds.length > 0) && (
           <div className="bg-slate-50 border border-slate-200 rounded-lg px-3.5 py-2.5 text-xs text-slate-700 space-y-2">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="font-medium text-slate-800">
                 Muatan Surat Jalan:{' '}
                 {selectedOutboundsForShipment.length > 0
-                  ? `${selectedOutboundsForShipment.length} item barang keluar terlampir`
+                  ? `${selectedDocGroups.length} dokumen · ${selectedOutboundsForShipment.length} item terlampir`
                   : 'Belum ada item terlampir'}
               </span>
               {unlinkedOutbounds.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setShowOutboundPicker((v) => !v)}
-                  className="text-[11px] font-medium text-blue-700 hover:underline whitespace-nowrap"
-                >
-                  {showOutboundPicker
-                    ? 'Selesai Pilih'
-                    : `Pilih Barang Keluar (${unlinkedOutbounds.length})`}
-                </button>
+                <div className="flex items-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={handleToggleSelectAllOutbounds}
+                    className={`px-2 py-0.5 text-[11px] font-medium rounded border transition-colors whitespace-nowrap ${
+                      allUnlinkedSelected
+                        ? 'text-slate-700 bg-white border-slate-300 hover:bg-slate-100'
+                        : 'text-white bg-blue-700 border-blue-700 hover:bg-blue-800'
+                    }`}
+                  >
+                    {allUnlinkedSelected
+                      ? 'Lepas Semua'
+                      : `Pilih Semua (${unlinkedOutbounds.length})`}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowOutboundPicker((v) => !v)}
+                    className="text-[11px] font-medium text-blue-700 hover:underline whitespace-nowrap"
+                  >
+                    {showOutboundPicker ? 'Selesai' : 'Rincian'}
+                  </button>
+                </div>
               )}
             </div>
 
-            {selectedOutboundsForShipment.length > 0 && !showOutboundPicker && (
-              <div className="space-y-1">
-                {selectedOutboundsForShipment.map((o) => (
+            {selectedDocGroups.length > 0 && !showOutboundPicker && (
+              <div className="space-y-1 max-h-40 overflow-y-auto">
+                {selectedDocGroups.map((group) => (
                   <div
-                    key={o.id}
-                    className="flex items-center justify-between gap-2 text-[11px] bg-white border border-slate-200 rounded px-2.5 py-1"
+                    key={group.referenceNo}
+                    className="flex items-center justify-between gap-2 text-[11px] bg-white border border-slate-200 rounded px-2.5 py-1.5"
                   >
-                    <span className="truncate">
-                      <strong className="text-slate-900">{o.namaBarang}</strong> ({o.qty} pcs) ·{' '}
-                      <span className="text-slate-500">{o.recipient}</span>
+                    <span className="min-w-0 truncate">
+                      <strong className="font-mono text-slate-900">{group.referenceNo}</strong> ·{' '}
+                      <span className="text-slate-700">
+                        {group.items.length} SKU ({group.totalQty.toLocaleString('id-ID')} pcs)
+                      </span>
+                      {group.recipients.length > 0 && (
+                        <span className="text-slate-500">
+                          {' '}
+                          · {group.recipients.join(', ')}
+                        </span>
+                      )}
                     </span>
                     <button
                       type="button"
-                      onClick={() => {
-                        setAttachedOutboundIds((prev) => prev.filter((id) => id !== o.id));
-                        if (draftOutbound?.id === o.id) onClearDraftOutbound();
-                      }}
-                      className="text-slate-400 hover:text-slate-700 shrink-0"
-                      aria-label={`Lepas ${o.namaBarang}`}
+                      onClick={() => handleToggleDocGroup(group.items)}
+                      className="text-slate-400 hover:text-red-600 shrink-0"
+                      title={`Lepas dokumen ${group.referenceNo}`}
+                      aria-label={`Lepas dokumen ${group.referenceNo}`}
                     >
-                      <X className="w-3 h-3" />
+                      <X className="w-3.5 h-3.5" />
                     </button>
                   </div>
                 ))}
               </div>
             )}
 
-            {showOutboundPicker && unlinkedOutbounds.length > 0 && (
-              <div className="max-h-36 overflow-y-auto space-y-1 pt-1 border-t border-slate-200">
-                {unlinkedOutbounds.map((o) => {
-                  const checked = selectedOutboundsForShipment.some((sel) => sel.id === o.id);
+            {showOutboundPicker && outboundDocGroups.length > 0 && (
+              <div className="max-h-56 overflow-y-auto space-y-2 pt-2 border-t border-slate-200">
+                {outboundDocGroups.map((group) => {
+                  const groupAllChecked = group.items.every((it) =>
+                    selectedOutboundsForShipment.some((sel) => sel.id === it.id)
+                  );
+                  const groupSomeChecked = group.items.some((it) =>
+                    selectedOutboundsForShipment.some((sel) => sel.id === it.id)
+                  );
                   return (
-                    <label
-                      key={o.id}
-                      className="flex items-start gap-2 p-1.5 rounded hover:bg-white cursor-pointer text-[11px]"
+                    <div
+                      key={group.referenceNo}
+                      className="bg-white border border-slate-200 rounded-md overflow-hidden"
                     >
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={() => {
-                          if (checked) {
-                            setAttachedOutboundIds((prev) => prev.filter((id) => id !== o.id));
-                            if (draftOutbound?.id === o.id) onClearDraftOutbound();
-                          } else {
-                            setAttachedOutboundIds((prev) => [...prev, o.id]);
-                            if (!destText.trim() && o.recipient) {
-                              setDestText(o.recipient);
-                            }
-                          }
-                        }}
-                        className="mt-0.5 rounded border-slate-300 text-blue-700 focus:ring-blue-600"
-                      />
-                      <span className="min-w-0 flex-1">
-                        <span className="font-medium text-slate-900 block truncate">
-                          {o.namaBarang} ({o.qty} pcs)
+                      <label className="flex items-center justify-between gap-2 px-2.5 py-1.5 bg-slate-100/80 border-b border-slate-200 cursor-pointer text-[11px]">
+                        <span className="flex items-center gap-2 min-w-0">
+                          <input
+                            type="checkbox"
+                            checked={groupAllChecked}
+                            ref={(el) => {
+                              if (el) el.indeterminate = groupSomeChecked && !groupAllChecked;
+                            }}
+                            onChange={() => handleToggleDocGroup(group.items)}
+                            className="rounded border-slate-300 text-blue-700 focus:ring-blue-600 shrink-0"
+                          />
+                          <span className="font-mono font-semibold text-slate-900 truncate">
+                            {group.referenceNo}
+                          </span>
+                          {group.recipients.length > 0 && (
+                            <span className="text-slate-500 truncate">
+                              · {group.recipients.join(', ')}
+                            </span>
+                          )}
                         </span>
-                        <span className="text-slate-500 font-mono">
-                          {o.referenceNo} · {o.recipient}
+                        <span className="font-mono tabular-nums text-[10px] text-slate-600 whitespace-nowrap shrink-0">
+                          {group.items.length} SKU · {group.totalQty.toLocaleString('id-ID')} pcs
                         </span>
-                      </span>
-                    </label>
+                      </label>
+                      <div className="divide-y divide-slate-100">
+                        {group.items.map((o) => {
+                          const checked = selectedOutboundsForShipment.some(
+                            (sel) => sel.id === o.id
+                          );
+                          return (
+                            <label
+                              key={o.id}
+                              className="flex items-start gap-2 px-2.5 py-1.5 hover:bg-slate-50 cursor-pointer text-[11px]"
+                            >
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={() => {
+                                  if (checked) {
+                                    setAttachedOutboundIds((prev) =>
+                                      prev.filter((id) => id !== o.id)
+                                    );
+                                    if (draftOutbound?.id === o.id) onClearDraftOutbound();
+                                  } else {
+                                    setAttachedOutboundIds((prev) => [...prev, o.id]);
+                                    if (!destText.trim() && o.recipient) {
+                                      setDestText(o.recipient);
+                                    }
+                                  }
+                                }}
+                                className="mt-0.5 rounded border-slate-300 text-blue-700 focus:ring-blue-600"
+                              />
+                              <span className="min-w-0 flex-1 flex items-center justify-between gap-2">
+                                <span className="font-medium text-slate-800 truncate">
+                                  {o.namaBarang}
+                                </span>
+                                <span className="font-mono tabular-nums text-slate-600 whitespace-nowrap shrink-0">
+                                  {o.qty.toLocaleString('id-ID')} pcs
+                                </span>
+                              </span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </div>
                   );
                 })}
               </div>

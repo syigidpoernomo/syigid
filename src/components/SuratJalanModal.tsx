@@ -230,12 +230,14 @@ export const SuratJalanModal: React.FC<SuratJalanModalProps> = ({ data, onClose 
   const [notes, setNotes] = useState('');
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [activeRefFilter, setActiveRefFilter] = useState<string>('ALL');
 
   useEffect(() => {
     if (!data) {
       setQrDataUrl(null);
       setShowEditFields(false);
       setCopied(false);
+      setActiveRefFilter('ALL');
       return;
     }
     setDocNo(data.documentNo);
@@ -248,7 +250,43 @@ export const SuratJalanModal: React.FC<SuratJalanModalProps> = ({ data, onClose 
     setNotes(data.notes || '');
     setShowEditFields(false);
     setCopied(false);
+    setActiveRefFilter('ALL');
   }, [data]);
+
+  const docGroups = useMemo(() => {
+    if (!data) return [];
+    const map = new Map<string, SuratJalanLine[]>();
+    for (const line of data.lines) {
+      const ref = line.referenceNo?.trim() || '';
+      if (!ref) continue;
+      const arr = map.get(ref);
+      if (arr) {
+        arr.push(line);
+      } else {
+        map.set(ref, [line]);
+      }
+    }
+    return Array.from(map.entries()).map(([referenceNo, lines]) => ({
+      referenceNo,
+      docNo: referenceNo.replace(/^OUT-/i, 'SJ-'),
+      lines,
+      totalQty: lines.reduce((sum, l) => sum + (Number(l.qty) || 0), 0),
+    }));
+  }, [data]);
+
+  const hasMultipleDocs = docGroups.length > 1;
+  const activeGroup = useMemo(
+    () =>
+      activeRefFilter === 'ALL'
+        ? null
+        : docGroups.find((g) => g.referenceNo === activeRefFilter) || null,
+    [activeRefFilter, docGroups]
+  );
+
+  const visibleLines = useMemo(
+    () => (activeGroup ? activeGroup.lines : data?.lines || []),
+    [activeGroup, data]
+  );
 
   const qrPayload = data?.resi || docNo || data?.documentNo || '';
 
@@ -271,22 +309,22 @@ export const SuratJalanModal: React.FC<SuratJalanModalProps> = ({ data, onClose 
   }, [data, qrPayload]);
 
   const totalQty = useMemo(
-    () => (data ? data.lines.reduce((sum, line) => sum + (Number(line.qty) || 0), 0) : 0),
-    [data]
+    () => visibleLines.reduce((sum, line) => sum + (Number(line.qty) || 0), 0),
+    [visibleLines]
   );
 
   if (!data) return null;
 
   const displayDate = formatDateId(data.issuedAt);
   const displayTime = formatTimeId(data.issuedAt);
-  const effectiveDocNo = docNo.trim() || data.documentNo;
+  const effectiveDocNo = activeGroup ? activeGroup.docNo : docNo.trim() || data.documentNo;
   const effectiveSender = senderName.trim() || data.senderName;
   const effectiveRecipient = recipientName.trim() || data.recipientName;
 
   const handleCopySummary = async () => {
     const itemLines =
-      data.lines.length > 0
-        ? data.lines
+      visibleLines.length > 0
+        ? visibleLines
             .map(
               (line, idx) =>
                 `${idx + 1}. ${line.namaBarang} (PLU: ${line.plu || '-'}) — ${line.qty} pcs [ ] Cek Fisik`
@@ -296,6 +334,7 @@ export const SuratJalanModal: React.FC<SuratJalanModalProps> = ({ data, onClose 
 
     const text = [
       `SURAT JALAN: ${effectiveDocNo}`,
+      activeGroup ? `Ref Dokumen: ${activeGroup.referenceNo}` : null,
       data.resi ? `No. Resi: ${data.resi}` : null,
       `Tanggal: ${displayDate}${displayTime ? ` ${displayTime}` : ''}`,
       data.eventName ? `Event: ${data.eventName}` : null,
@@ -308,7 +347,7 @@ export const SuratJalanModal: React.FC<SuratJalanModalProps> = ({ data, onClose 
       '',
       'Daftar Barang (Mohon Cek Fisik Saat Diterima):',
       itemLines,
-      `Total: ${data.lines.length} SKU / ${totalQty} pcs`,
+      `Total: ${visibleLines.length} SKU / ${totalQty} pcs`,
       notes.trim() ? `Catatan: ${notes.trim()}` : null,
     ]
       .filter((line) => line !== null)
@@ -323,7 +362,7 @@ export const SuratJalanModal: React.FC<SuratJalanModalProps> = ({ data, onClose 
     }
   };
 
-  const handlePrint = () => {
+  const printHtmlDocument = (html: string) => {
     const iframe = document.createElement('iframe');
     iframe.style.position = 'fixed';
     iframe.style.right = '0';
@@ -332,17 +371,27 @@ export const SuratJalanModal: React.FC<SuratJalanModalProps> = ({ data, onClose 
     iframe.style.height = '0';
     iframe.style.border = '0';
     document.body.appendChild(iframe);
-
     const doc = iframe.contentWindow?.document;
     if (!doc) {
       document.body.removeChild(iframe);
       return;
     }
+    doc.open();
+    doc.write(html);
+    doc.close();
+    setTimeout(() => {
+      iframe.contentWindow?.focus();
+      iframe.contentWindow?.print();
+      setTimeout(() => {
+        if (document.body.contains(iframe)) document.body.removeChild(iframe);
+      }, 1500);
+    }, 250);
+  };
 
-    const rowsHtml =
-      data.lines.length > 0
-        ? data.lines
-            .map((line, idx) => {
+  const buildRowsHtml = (linesToRender: SuratJalanLine[]) =>
+    linesToRender.length > 0
+      ? linesToRender
+          .map((line, idx) => {
               const codeLabel = [
                 line.plu && line.plu !== '-' ? `PLU ${line.plu}` : null,
                 line.barcode && line.barcode !== '-' ? line.barcode : null,
@@ -387,6 +436,24 @@ export const SuratJalanModal: React.FC<SuratJalanModalProps> = ({ data, onClose 
               </tr>`
             )
             .join('');
+
+  const handlePrint = () => {
+    const iframe = document.createElement('iframe');
+    iframe.style.position = 'fixed';
+    iframe.style.right = '0';
+    iframe.style.bottom = '0';
+    iframe.style.width = '0';
+    iframe.style.height = '0';
+    iframe.style.border = '0';
+    document.body.appendChild(iframe);
+
+    const doc = iframe.contentWindow?.document;
+    if (!doc) {
+      document.body.removeChild(iframe);
+      return;
+    }
+
+    const rowsHtml = buildRowsHtml(visibleLines);
 
     const html = `<!doctype html>
 <html lang="id">
@@ -713,7 +780,7 @@ export const SuratJalanModal: React.FC<SuratJalanModalProps> = ({ data, onClose 
       </tbody>
       <tfoot>
         <tr>
-          <td colspan="3" class="c-right">TOTAL (${data.lines.length} SKU)</td>
+          <td colspan="3" class="c-right">TOTAL (${visibleLines.length} SKU)</td>
           <td class="c-right mono">${totalQty} pcs</td>
           <td class="c-center"><span class="write-line"></span></td>
           <td colspan="2" style="font-weight:500;font-size:9.5px;color:#475569;">
@@ -862,7 +929,7 @@ export const SuratJalanModal: React.FC<SuratJalanModalProps> = ({ data, onClose 
               className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-blue-700 rounded-lg hover:bg-blue-800 transition-colors"
             >
               <Printer className="w-3.5 h-3.5" />
-              Cetak / PDF
+              {hasMultipleDocs && !activeGroup ? 'Cetak Gabungan' : 'Cetak / PDF'}
             </button>
 
             <button
@@ -875,6 +942,126 @@ export const SuratJalanModal: React.FC<SuratJalanModalProps> = ({ data, onClose 
             </button>
           </div>
         </div>
+
+        {/* Document Selector when shipment combines multiple Surat Jalan numbers */}
+        {hasMultipleDocs && (
+          <div className="px-4 sm:px-5 py-2.5 bg-blue-50/70 border-b border-blue-200 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[11px] font-medium text-blue-900 mr-1">
+                Dokumen dalam pengiriman ini:
+              </span>
+              <button
+                type="button"
+                onClick={() => setActiveRefFilter('ALL')}
+                className={`px-2.5 py-1 text-[11px] font-medium rounded-md border transition-colors whitespace-nowrap ${
+                  activeRefFilter === 'ALL'
+                    ? 'bg-slate-900 text-white border-slate-900'
+                    : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                }`}
+              >
+                Semua ({data.lines.length} SKU)
+              </button>
+              {docGroups.map((g) => (
+                <button
+                  key={g.referenceNo}
+                  type="button"
+                  onClick={() => setActiveRefFilter(g.referenceNo)}
+                  className={`px-2.5 py-1 text-[11px] font-mono font-medium rounded-md border transition-colors whitespace-nowrap ${
+                    activeRefFilter === g.referenceNo
+                      ? 'bg-blue-700 text-white border-blue-700'
+                      : 'bg-white text-blue-900 border-blue-200 hover:bg-blue-100/60'
+                  }`}
+                >
+                  {g.referenceNo} ({g.lines.length})
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                const pagesHtml = docGroups
+                  .map(
+                    (g, gIdx) => `<section style="${
+                      gIdx < docGroups.length - 1 ? 'page-break-after:always;break-after:page;' : ''
+                    }">
+                      <div style="display:flex;justify-content:space-between;align-items:flex-start;border-bottom:2px solid #0f172a;padding-bottom:10px;margin-bottom:14px;">
+                        <div>
+                          <div style="font-size:20px;font-weight:800;letter-spacing:.03em;color:#0f172a;">SURAT JALAN</div>
+                          <div style="font-size:11px;color:#475569;">Ref Asal: ${escapeHtml(g.referenceNo)}${
+                            data.eventName ? ` · Event: ${escapeHtml(data.eventName)}` : ''
+                          }</div>
+                        </div>
+                        <div style="text-align:right;font-size:11px;">
+                          <div style="font-family:monospace;font-size:13px;font-weight:700;">${escapeHtml(g.docNo)}</div>
+                          <div>Tanggal: ${escapeHtml(displayDate)}</div>
+                          ${data.resi ? `<div style="font-family:monospace;color:#1d4ed8;">Resi: ${escapeHtml(data.resi)}</div>` : ''}
+                        </div>
+                      </div>
+                      <div style="font-size:11px;margin-bottom:12px;display:flex;justify-content:space-between;gap:16px;">
+                        <div><strong>Pengirim:</strong> ${escapeHtml(effectiveSender)}<br/><strong>Pengantar:</strong> ${escapeHtml(
+                          courierName.trim() || '-'
+                        )}${vehicleLabel.trim() ? ` (${escapeHtml(vehicleLabel.trim())})` : ''}</div>
+                        <div style="text-align:right;"><strong>Penerima:</strong> ${escapeHtml(effectiveRecipient)}${
+                          recipientAddress.trim() ? `<br/>${escapeHtml(recipientAddress.trim())}` : ''
+                        }</div>
+                      </div>
+                      <table style="width:100%;border-collapse:collapse;font-size:11px;">
+                        <thead>
+                          <tr style="background:#f1f5f9;">
+                            <th style="border:1px solid #cbd5e1;padding:6px;width:28px;">No</th>
+                            <th style="border:1px solid #cbd5e1;padding:6px;text-align:left;width:130px;">PLU / Barcode</th>
+                            <th style="border:1px solid #cbd5e1;padding:6px;text-align:left;">Nama Barang</th>
+                            <th style="border:1px solid #cbd5e1;padding:6px;text-align:right;width:72px;">Qty</th>
+                            <th style="border:1px solid #cbd5e1;padding:6px;text-align:center;width:72px;">Fisik</th>
+                            <th style="border:1px solid #cbd5e1;padding:6px;text-align:left;width:110px;">Cek</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          ${g.lines
+                            .map(
+                              (line, idx) => `<tr>
+                                <td style="border:1px solid #cbd5e1;padding:6px;text-align:center;">${idx + 1}</td>
+                                <td style="border:1px solid #cbd5e1;padding:6px;font-family:monospace;font-size:10px;">${escapeHtml(
+                                  [line.plu && line.plu !== '-' ? `PLU ${line.plu}` : null, line.barcode && line.barcode !== '-' ? line.barcode : null]
+                                    .filter(Boolean)
+                                    .join(' / ') || '-'
+                                )}</td>
+                                <td style="border:1px solid #cbd5e1;padding:6px;font-weight:600;">${escapeHtml(line.namaBarang)}</td>
+                                <td style="border:1px solid #cbd5e1;padding:6px;text-align:right;font-family:monospace;">${line.qty} pcs</td>
+                                <td style="border:1px solid #cbd5e1;padding:6px;"></td>
+                                <td style="border:1px solid #cbd5e1;padding:6px;font-size:10px;">☐ Sesuai ☐ Kurang</td>
+                              </tr>`
+                            )
+                            .join('')}
+                        </tbody>
+                        <tfoot>
+                          <tr style="background:#f8fafc;font-weight:700;">
+                            <td colspan="3" style="border:1px solid #cbd5e1;padding:6px;text-align:right;">TOTAL (${g.lines.length} SKU)</td>
+                            <td style="border:1px solid #cbd5e1;padding:6px;text-align:right;font-family:monospace;">${g.totalQty} pcs</td>
+                            <td colspan="2" style="border:1px solid #cbd5e1;padding:6px;font-weight:400;font-size:10px;color:#475569;">Dokumen ${gIdx + 1} dari ${docGroups.length}</td>
+                          </tr>
+                        </tfoot>
+                      </table>
+                      <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:16px;margin-top:28px;text-align:center;font-size:10.5px;">
+                        <div><div>Pengirim</div><div style="height:48px;"></div><div>( ${escapeHtml(effectiveSender)} )</div></div>
+                        <div><div>Transporter</div><div style="height:48px;"></div><div>( ${escapeHtml(courierName.trim() || '................')} )</div></div>
+                        <div><div>Penerima</div><div style="height:48px;"></div><div>( ${escapeHtml(effectiveRecipient)} )</div></div>
+                      </div>
+                    </section>`
+                  )
+                  .join('');
+
+                printHtmlDocument(
+                  `<!doctype html><html lang="id"><head><meta charset="utf-8"/><title>Surat Jalan Terpisah (${docGroups.length} Dokumen)</title><style>@page{size:A4 portrait;margin:14mm;}*{box-sizing:border-box;}body{font-family:system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;color:#0f172a;margin:0;}</style></head><body>${pagesHtml}</body></html>`
+                );
+              }}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium text-blue-900 bg-white border border-blue-300 rounded-md hover:bg-blue-100/70 transition-colors whitespace-nowrap"
+            >
+              <Printer className="w-3.5 h-3.5" />
+              Cetak Semua Terpisah ({docGroups.length})
+            </button>
+          </div>
+        )}
 
         {/* Optional Quick-Edit Metadata Drawer */}
         {showEditFields && (
@@ -1085,8 +1272,8 @@ export const SuratJalanModal: React.FC<SuratJalanModalProps> = ({ data, onClose 
                   </tr>
                 </thead>
                 <tbody>
-                  {data.lines.length > 0 ? (
-                    data.lines.map((line, idx) => {
+                  {visibleLines.length > 0 ? (
+                    visibleLines.map((line, idx) => {
                       const codeLabel = [
                         line.plu && line.plu !== '-' ? `PLU ${line.plu}` : null,
                         line.barcode && line.barcode !== '-' ? line.barcode : null,
@@ -1146,7 +1333,7 @@ export const SuratJalanModal: React.FC<SuratJalanModalProps> = ({ data, onClose 
                 <tfoot>
                   <tr className="bg-slate-50 font-semibold text-slate-900">
                     <td colSpan={3} className="border border-slate-300 py-2 px-2.5 text-right">
-                      TOTAL ({data.lines.length} SKU)
+                      TOTAL ({visibleLines.length} SKU)
                     </td>
                     <td className="border border-slate-300 py-2 px-2.5 text-right font-mono tabular-nums whitespace-nowrap">
                       {totalQty} pcs
