@@ -2869,6 +2869,10 @@ export async function createCloudCourierShipment(
   profile: UserProfile,
   shipment: CourierShipment
 ): Promise<void> {
+  if (!auth.currentUser) {
+    throw new Error('AUTH_REQUIRED');
+  }
+  const actorUid = auth.currentUser.uid || profile.uid;
   const safeId = toSafeId(shipment.id, 100);
   const path = `courierShipments/${safeId}`;
   try {
@@ -2883,7 +2887,7 @@ export async function createCloudCourierShipment(
       destinationStorage: shipment.destinationStorage || 'STORAGE_EVENT',
       outboundIds: (shipment.outboundIds || []).slice(0, 500).map((id) => clampString(id, 128)),
       itemsSummary: (shipment.itemsSummary || [])
-        .filter((i) => i.qty > 0)
+        .filter((i) => Number.isFinite(i.qty) && i.qty > 0)
         .slice(0, 500)
         .map((i) => ({
           itemId: clampString(i.itemId, 128, 'item'),
@@ -2893,11 +2897,17 @@ export async function createCloudCourierShipment(
         })),
       origin: sanitizePlacePoint(shipment.origin),
       destination: sanitizePlacePoint(shipment.destination),
-      progressPercent: Math.min(100, Math.max(0, Math.round(shipment.progressPercent || 0))),
+      progressPercent: Math.min(
+        100,
+        Math.max(
+          0,
+          Math.round(Number.isFinite(shipment.progressPercent) ? shipment.progressPercent : 0)
+        )
+      ),
       trackingMode: shipment.trackingMode || 'IDLE',
       logs: sanitizeLogs(shipment.logs),
       eventStockCredited: false,
-      createdByUid: profile.uid,
+      createdByUid: actorUid,
       orgScope: ORG_SCOPE,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
@@ -2921,20 +2931,40 @@ export async function createCloudCourierShipment(
     if (shipment.linkedEventTransferId) {
       payload.linkedEventTransferId = clampString(shipment.linkedEventTransferId, 128);
     }
-    if (typeof shipment.kmStart === 'number' && shipment.kmStart >= 0) {
+    if (
+      typeof shipment.kmStart === 'number' &&
+      Number.isFinite(shipment.kmStart) &&
+      shipment.kmStart >= 0
+    ) {
       payload.kmStart = shipment.kmStart;
     }
-    if (typeof shipment.kmEnd === 'number' && shipment.kmEnd >= 0) {
+    if (
+      typeof shipment.kmEnd === 'number' &&
+      Number.isFinite(shipment.kmEnd) &&
+      shipment.kmEnd >= 0
+    ) {
       payload.kmEnd = shipment.kmEnd;
     }
-    if (typeof shipment.distanceKm === 'number' && shipment.distanceKm >= 0) {
+    if (
+      typeof shipment.distanceKm === 'number' &&
+      Number.isFinite(shipment.distanceKm) &&
+      shipment.distanceKm >= 0
+    ) {
       payload.distanceKm = shipment.distanceKm;
     }
-    if (typeof shipment.distanceMeters === 'number' && shipment.distanceMeters >= 0) {
-      payload.distanceMeters = shipment.distanceMeters;
+    if (
+      typeof shipment.distanceMeters === 'number' &&
+      Number.isFinite(shipment.distanceMeters) &&
+      shipment.distanceMeters >= 0
+    ) {
+      payload.distanceMeters = Math.round(shipment.distanceMeters);
     }
-    if (typeof shipment.durationMillis === 'number' && shipment.durationMillis >= 0) {
-      payload.durationMillis = shipment.durationMillis;
+    if (
+      typeof shipment.durationMillis === 'number' &&
+      Number.isFinite(shipment.durationMillis) &&
+      shipment.durationMillis >= 0
+    ) {
+      payload.durationMillis = Math.round(shipment.durationMillis);
     }
 
     await setDoc(doc(db, 'courierShipments', safeId), payload);
@@ -2946,6 +2976,9 @@ export async function createCloudCourierShipment(
 export async function updateCloudCourierShipmentProgress(
   shipment: CourierShipment
 ): Promise<void> {
+  if (!auth.currentUser) {
+    throw new Error('AUTH_REQUIRED');
+  }
   const safeId = toSafeId(shipment.id, 100);
   const path = `courierShipments/${safeId}`;
   const safeStatus: ShipmentStatus =
@@ -2957,7 +2990,13 @@ export async function updateCloudCourierShipmentProgress(
 
     const patch: Record<string, unknown> = {
       status: safeStatus,
-      progressPercent: Math.min(90, Math.max(0, Math.round(shipment.progressPercent || 0))),
+      progressPercent: Math.min(
+        90,
+        Math.max(
+          0,
+          Math.round(Number.isFinite(shipment.progressPercent) ? shipment.progressPercent : 0)
+        )
+      ),
       trackingMode: shipment.trackingMode || 'IDLE',
       logs: sanitizeLogs(shipment.logs),
       updatedAt: serverTimestamp(),
@@ -2973,17 +3012,33 @@ export async function updateCloudCourierShipmentProgress(
         lng: shipment.currentPosition.lng,
       };
     }
-    if (typeof shipment.kmStart === 'number' && shipment.kmStart >= 0) {
+    if (
+      typeof shipment.kmStart === 'number' &&
+      Number.isFinite(shipment.kmStart) &&
+      shipment.kmStart >= 0
+    ) {
       patch.kmStart = shipment.kmStart;
     }
-    if (typeof shipment.kmEnd === 'number' && shipment.kmEnd >= 0) {
+    if (
+      typeof shipment.kmEnd === 'number' &&
+      Number.isFinite(shipment.kmEnd) &&
+      shipment.kmEnd >= 0
+    ) {
       patch.kmEnd = shipment.kmEnd;
     }
-    if (typeof shipment.distanceKm === 'number' && shipment.distanceKm >= 0) {
+    if (
+      typeof shipment.distanceKm === 'number' &&
+      Number.isFinite(shipment.distanceKm) &&
+      shipment.distanceKm >= 0
+    ) {
       patch.distanceKm = shipment.distanceKm;
     }
-    if (typeof shipment.distanceMeters === 'number' && shipment.distanceMeters >= 0) {
-      patch.distanceMeters = shipment.distanceMeters;
+    if (
+      typeof shipment.distanceMeters === 'number' &&
+      Number.isFinite(shipment.distanceMeters) &&
+      shipment.distanceMeters >= 0
+    ) {
+      patch.distanceMeters = Math.round(shipment.distanceMeters);
     }
 
     await updateDoc(ref, patch);

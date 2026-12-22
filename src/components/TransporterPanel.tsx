@@ -1136,6 +1136,13 @@ const TransporterWorkspace: React.FC<TransporterPanelProps & { hasMapsKey: boole
       }
     }
 
+    if (taskType === 'KIRIM_BARANG' && selectedOutboundsForShipment.length === 0) {
+      setFormError(
+        'Untuk tugas Kirim Barang, wajib melampirkan minimal 1 barang keluar dari Menu Barang Keluar. Pilih jenis tugas Ambil Barang atau Antar Orang jika tanpa barang keluar.'
+      );
+      return;
+    }
+
     const nowIso = new Date().toISOString();
     const resi = `TRP-${nowIso.slice(2, 10).replace(/-/g, '')}-${Math.floor(100 + Math.random() * 900)}`;
     const matchedBooth =
@@ -1144,7 +1151,7 @@ const TransporterWorkspace: React.FC<TransporterPanelProps & { hasMapsKey: boole
         : undefined;
 
     const newShipment: CourierShipment = {
-      id: `ship-${Date.now()}`,
+      id: `ship-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       resi,
       courierName: transporterName.trim(),
       courierPhone: '-',
@@ -1316,18 +1323,29 @@ const TransporterWorkspace: React.FC<TransporterPanelProps & { hasMapsKey: boole
     [applyAutoShipmentUpdate]
   );
 
-  const openManualStatusModal = useCallback((shipment: CourierShipment) => {
-    const suggestedNext: ShipmentStatus =
-      shipment.status === 'DISIAPKAN'
-        ? 'DALAM_PERJALANAN'
-        : shipment.status === 'DALAM_PERJALANAN'
-        ? 'TIBA_TUJUAN'
-        : 'DALAM_PERJALANAN';
-    setManualStatusTarget(shipment);
-    setManualStatusValue(suggestedNext);
-    setManualStatusReason('');
-    setManualStatusError(null);
-  }, []);
+  const openManualStatusModal = useCallback(
+    (shipment: CourierShipment) => {
+      const openModal = () => {
+        const suggestedNext: ShipmentStatus =
+          shipment.status === 'DISIAPKAN'
+            ? 'DALAM_PERJALANAN'
+            : shipment.status === 'DALAM_PERJALANAN'
+            ? 'TIBA_TUJUAN'
+            : 'DALAM_PERJALANAN';
+        setManualStatusTarget(shipment);
+        setManualStatusValue(suggestedNext);
+        setManualStatusReason('');
+        setManualStatusError(null);
+      };
+
+      if (onRequestKmPin) {
+        onRequestKmPin(`Ubah status manual pengiriman ${shipment.resi}`, openModal);
+      } else {
+        openModal();
+      }
+    },
+    [onRequestKmPin]
+  );
 
   const handleConfirmManualStatusOverride = useCallback(() => {
     if (!manualStatusTarget) return;
@@ -1644,11 +1662,34 @@ const TransporterWorkspace: React.FC<TransporterPanelProps & { hasMapsKey: boole
           </div>
         )}
 
+        {taskType === 'KIRIM_BARANG' && selectedOutboundsForShipment.length === 0 && (
+          <div className="bg-amber-50 border border-amber-200 rounded-lg px-3.5 py-2.5 text-xs text-amber-900 flex items-start gap-2">
+            <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+            <span>
+              {unlinkedOutbounds.length === 0 ? (
+                <>
+                  Tugas <strong>Kirim Barang</strong> wajib menggunakan barang keluar. Belum ada
+                  data barang keluar yang siap dikirim — catat dulu di{' '}
+                  <strong>Menu Barang Keluar</strong>, atau ubah Jenis Tugas ke{' '}
+                  <strong>Ambil Barang</strong> / <strong>Antar Orang</strong>.
+                </>
+              ) : (
+                <>
+                  Tugas <strong>Kirim Barang</strong> wajib melampirkan minimal 1 barang keluar.
+                  Klik <strong>Pilih Semua</strong> atau centang surat jalan di bawah, atau ubah
+                  Jenis Tugas ke <strong>Ambil Barang</strong> / <strong>Antar Orang</strong>.
+                </>
+              )}
+            </span>
+          </div>
+        )}
+
         {(selectedOutboundsForShipment.length > 0 || unlinkedOutbounds.length > 0) && (
           <div className="bg-slate-50 border border-slate-200 rounded-lg px-3.5 py-2.5 text-xs text-slate-700 space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="font-medium text-slate-800">
-                Muatan Surat Jalan:{' '}
+                Muatan Surat Jalan
+                {taskType !== 'KIRIM_BARANG' ? ' (Opsional)' : ''}:{' '}
                 {selectedOutboundsForShipment.length > 0
                   ? `${selectedDocGroups.length} dokumen · ${selectedOutboundsForShipment.length} item terlampir`
                   : 'Belum ada item terlampir'}
@@ -1771,6 +1812,7 @@ const TransporterWorkspace: React.FC<TransporterPanelProps & { hasMapsKey: boole
                                     if (draftOutbound?.id === o.id) onClearDraftOutbound();
                                   } else {
                                     setAttachedOutboundIds((prev) => [...prev, o.id]);
+                                    setFormError(null);
                                     if (!destText.trim() && o.recipient) {
                                       setDestText(o.recipient);
                                     }
@@ -1838,6 +1880,7 @@ const TransporterWorkspace: React.FC<TransporterPanelProps & { hasMapsKey: boole
                 onChange={(e) => {
                   const nextTask = e.target.value as TransporterTaskType;
                   setTaskType(nextTask);
+                  setFormError(null);
                   if (nextTask === 'ANTAR_ORANG' || nextTask === 'AMBIL_BARANG') {
                     setDestinationStorage('LAINNYA');
                   } else if (destinationStorage === 'LAINNYA') {
@@ -3004,11 +3047,11 @@ const TransporterWorkspace: React.FC<TransporterPanelProps & { hasMapsKey: boole
                               <button
                                 type="button"
                                 onClick={() => openManualStatusModal(s)}
-                                title="Ubah status manual hanya jika terjadi kendala GPS atau QR"
+                                title="Ubah status manual jika terjadi kendala GPS atau QR (memerlukan PIN)"
                                 className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium text-slate-600 bg-white border border-slate-300 rounded hover:border-amber-400 hover:bg-amber-50 hover:text-amber-900 transition-colors"
                               >
-                                <AlertTriangle className="w-2.5 h-2.5 text-amber-600" />
-                                Ubah Manual
+                                <Lock className="w-2.5 h-2.5 text-amber-600" />
+                                Ubah Manual (PIN)
                               </button>
                             )}
                             {canConfirmEventReceipt &&
@@ -3204,9 +3247,9 @@ const TransporterWorkspace: React.FC<TransporterPanelProps & { hasMapsKey: boole
 
             <div className="p-5 space-y-4 text-xs">
               <div className="px-3 py-2.5 bg-amber-50 border border-amber-200 rounded-lg text-[11px] text-amber-900 leading-relaxed">
-                Status utama tetap berjalan otomatis lewat <strong>Auto GPS</strong> atau{' '}
-                <strong>Scan QR</strong>. Gunakan opsi ini hanya jika terjadi kendala di lapangan.
-                Perubahan akan tercatat di riwayat log pengiriman.
+                PIN telah diverifikasi. Status utama tetap berjalan otomatis lewat{' '}
+                <strong>Auto GPS</strong> atau <strong>Scan QR</strong> — gunakan opsi ini hanya
+                jika terjadi kendala di lapangan. Perubahan akan tercatat di riwayat log pengiriman.
               </div>
 
               <div className="space-y-1.5">

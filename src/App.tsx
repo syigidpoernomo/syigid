@@ -241,6 +241,81 @@ const SHIPMENT_STATUS_RANK: Record<CourierShipment['status'], number> = {
   SELESAI: 3,
 };
 
+function parseRawCloudError(err: unknown): {
+  rawMessage: string;
+  emailVerified?: boolean | null;
+} {
+  const msg = err instanceof Error ? err.message : String(err || '');
+  if (msg.trim().startsWith('{')) {
+    try {
+      const parsed = JSON.parse(msg) as {
+        error?: unknown;
+        authInfo?: { emailVerified?: boolean | null };
+      };
+      return {
+        rawMessage: typeof parsed.error === 'string' ? parsed.error : msg,
+        emailVerified: parsed.authInfo?.emailVerified,
+      };
+    } catch {
+      return { rawMessage: msg };
+    }
+  }
+  return { rawMessage: msg };
+}
+
+function isTransientCloudError(err: unknown): boolean {
+  const { rawMessage } = parseRawCloudError(err);
+  const lower = rawMessage.toLowerCase();
+  return (
+    lower.includes('unavailable') ||
+    lower.includes('offline') ||
+    lower.includes('network') ||
+    lower.includes('timeout') ||
+    lower.includes('deadline-exceeded') ||
+    lower.includes('failed to fetch')
+  );
+}
+
+function formatCloudErrorMessage(err: unknown): string {
+  const { rawMessage, emailVerified } = parseRawCloudError(err);
+  const lower = rawMessage.toLowerCase();
+
+  if (lower.includes('auth_required') || lower.includes('unauthenticated')) {
+    return 'Sesi login belum aktif di perangkat ini. Silakan keluar lalu masuk kembali dengan akun Google Anda.';
+  }
+  if (lower.includes('permission') || lower.includes('insufficient')) {
+    if (emailVerified === false) {
+      return 'Email akun belum terverifikasi. Masuk kembali menggunakan akun Google yang terverifikasi.';
+    }
+    return 'Akun ini belum memiliki izin menyimpan data tersebut. Pastikan akun aktif, role sesuai (Transporter / Admin Gudang / Event / Supervisor), atau muat ulang halaman.';
+  }
+  if (
+    lower.includes('offline') ||
+    lower.includes('unavailable') ||
+    lower.includes('network') ||
+    lower.includes('failed to fetch') ||
+    lower.includes('failed to get document')
+  ) {
+    return 'Koneksi internet ke server cloud sedang terputus. Periksa jaringan lalu coba lagi.';
+  }
+  if (lower.includes('resource-exhausted') || lower.includes('quota')) {
+    return 'Kuota akses database cloud sedang penuh. Tunggu beberapa saat lalu coba lagi.';
+  }
+  if (lower.includes('deadline-exceeded') || lower.includes('timeout')) {
+    return 'Waktu koneksi ke cloud habis. Silakan coba lagi beberapa saat.';
+  }
+  if (
+    lower.includes('invalid-argument') ||
+    lower.includes('exceeds the maximum') ||
+    lower.includes('too large')
+  ) {
+    return 'Data pengiriman melebihi batas atau format tidak valid. Kurangi jumlah item per resi lalu coba lagi.';
+  }
+  return rawMessage.trim() && !rawMessage.trim().startsWith('{')
+    ? rawMessage.trim()
+    : 'Gagal terhubung ke database cloud. Periksa koneksi lalu coba lagi.';
+}
+
 function sanitizeNavOrder(raw: unknown): TabKey[] {
   if (!Array.isArray(raw)) return [...DEFAULT_NAV_ORDER];
   const valid = raw.filter((k): k is TabKey =>
@@ -2532,9 +2607,8 @@ export default function App() {
               setCloudSyncError(null);
             } catch (err) {
               console.error('Cloud direct handoff shipment sync error:', err);
-              const detail = err instanceof Error ? err.message : 'Gagal terhubung ke database.';
               setCloudSyncError(
-                `Pengiriman massal ke Storage Event belum tersinkron penuh ke cloud (${detail}).`
+                `Pengiriman massal ke Storage Event belum tersinkron penuh ke cloud (${formatCloudErrorMessage(err)}).`
               );
             }
           })();
@@ -2587,9 +2661,8 @@ export default function App() {
             })
             .catch((err) => {
               console.error('Bulk bypass transfer sync warning:', err);
-              const detail = err instanceof Error ? err.message : 'Gagal terhubung ke database.';
               setCloudSyncError(
-                `Pengiriman massal ke ${targetBooth.name} gagal tersinkron ke cloud (${detail}).`
+                `Pengiriman massal ke ${targetBooth.name} gagal tersinkron ke cloud (${formatCloudErrorMessage(err)}).`
               );
             });
         } else {
@@ -2661,22 +2734,42 @@ export default function App() {
         );
       }
 
-      if (userProfile && userProfile.isActive && userProfile.role !== 'PENDING') {
-        void (async () => {
-          try {
-            for (const ch of chunks) {
-              await createCloudCourierShipment(userProfile, ch);
-            }
-            setCloudSyncError(null);
-          } catch (err) {
-            console.error('Cloud create shipment error:', err);
-            const detail = err instanceof Error ? err.message : 'Gagal terhubung ke database.';
-            setCloudSyncError(
-              `Data pengiriman ${shipment.resi} belum tersimpan lengkap ke cloud (${detail}).`
-            );
-          }
-        })();
+      if (!auth.currentUser) {
+        setCloudSyncError(
+          `Data pengiriman ${shipment.resi} belum tersimpan ke cloud (Sesi login belum aktif di perangkat ini. Silakan keluar lalu masuk kembali dengan akun Google Anda).`
+        );
+        return;
       }
+
+      if (!userProfile || !userProfile.isActive || userProfile.role === 'PENDING') {
+        setCloudSyncError(
+          `Data pengiriman ${shipment.resi} belum tersimpan ke cloud (Akun belum aktif atau masih menunggu persetujuan Admin).`
+        );
+        return;
+      }
+
+      void (async () => {
+        try {
+          for (const ch of chunks) {
+            try {
+              await createCloudCourierShipment(userProfile, ch);
+            } catch (firstErr) {
+              if (isTransientCloudError(firstErr)) {
+                await new Promise((resolve) => setTimeout(resolve, 1200));
+                await createCloudCourierShipment(userProfile, ch);
+              } else {
+                throw firstErr;
+              }
+            }
+          }
+          setCloudSyncError(null);
+        } catch (err) {
+          console.error('Cloud create shipment error:', err);
+          setCloudSyncError(
+            `Data pengiriman ${shipment.resi} belum tersimpan lengkap ke cloud (${formatCloudErrorMessage(err)}).`
+          );
+        }
+      })();
     },
     [userProfile]
   );
@@ -2750,6 +2843,11 @@ export default function App() {
       if (userProfile && userProfile.isActive && userProfile.role !== 'PENDING') {
         void updateCloudCourierShipmentProgress(sanitized).catch((err) => {
           console.error('Cloud advance shipment error:', err);
+          if (options?.allowManualOverride) {
+            setCloudSyncError(
+              `Perubahan status manual ${sanitized.resi} belum tersimpan ke cloud (${formatCloudErrorMessage(err)}).`
+            );
+          }
         });
       }
     },
