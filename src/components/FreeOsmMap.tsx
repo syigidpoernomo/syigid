@@ -181,7 +181,7 @@ export const FreeOsmSearchField: React.FC<FreeOsmSearchFieldProps> = ({
           disabled={searching || !textValue.trim()}
           onClick={() => void handleSearch()}
           className="inline-flex items-center gap-1 px-3 py-2 text-xs font-medium text-slate-700 bg-slate-50 border border-slate-300 rounded-lg hover:bg-slate-100 disabled:opacity-50 transition-colors shrink-0"
-          title="Cari alamat gratis via OpenStreetMap"
+          title="Cari alamat di peta"
         >
           {searching ? (
             <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -216,7 +216,7 @@ export const FreeOsmSearchField: React.FC<FreeOsmSearchFieldProps> = ({
         <div className="text-[11px] text-emerald-700 flex items-center gap-1 truncate">
           <CheckCircle2 className="w-3 h-3 shrink-0" />
           <span className="truncate" title={selectedPlace.address}>
-            Pin OSM: {selectedPlace.name} ({selectedPlace.lat.toFixed(4)},{' '}
+            Pin peta: {selectedPlace.name} ({selectedPlace.lat.toFixed(4)},{' '}
             {selectedPlace.lng.toFixed(4)})
           </span>
         </div>
@@ -505,7 +505,7 @@ export const FreeOsmMap: React.FC<FreeOsmMapProps> = ({
           { padding: [36, 36] }
         );
         onErrorRef.current(
-          'Server rute jalan gratis sedang sibuk. Pin tetap tersimpan dan jarak KM bisa diisi manual.'
+          'Server rute jalan sedang sibuk. Pin tetap tersimpan dan jarak KM bisa diisi manual.'
         );
       } finally {
         if (!controller.signal.aborted) {

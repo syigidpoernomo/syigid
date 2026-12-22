@@ -2063,9 +2063,8 @@ const TransporterWorkspace: React.FC<TransporterPanelProps & { hasMapsKey: boole
             </div>
             {!formKmUnlocked && (
               <p className="text-[11px] text-slate-500">
-                Jarak KM terisi otomatis dari{' '}
-                {activeMapProvider === 'osm' ? 'peta OpenStreetMap (OSRM)' : 'Google Maps'} dan
-                terkunci. Klik <strong>Ubah KM (PIN)</strong> untuk mengubah manual.
+                Jarak KM terisi otomatis dari peta dan terkunci. Klik{' '}
+                <strong>Ubah KM (PIN)</strong> untuk mengubah manual.
               </p>
             )}
           </div>
@@ -2098,9 +2097,7 @@ const TransporterWorkspace: React.FC<TransporterPanelProps & { hasMapsKey: boole
                 </span>
               ) : (
                 <span className="text-slate-500">
-                  {activeMapProvider === 'osm'
-                    ? 'Peta gratis OpenStreetMap · klik "Pilih di Peta" atau geser pin'
-                    : 'Cari alamat atau klik "Pilih di Peta" untuk melihat rute & kilometer'}
+                  Cari alamat atau klik &quot;Pilih di Peta&quot; untuk melihat rute &amp; kilometer
                 </span>
               )}
             </div>
@@ -2128,7 +2125,7 @@ const TransporterWorkspace: React.FC<TransporterPanelProps & { hasMapsKey: boole
                         : 'text-slate-600 hover:text-slate-900'
                     }`}
                   >
-                    OSM (Gratis)
+                    OpenStreetMap
                   </button>
                 </div>
               )}
@@ -2271,14 +2268,8 @@ const TransporterWorkspace: React.FC<TransporterPanelProps & { hasMapsKey: boole
                 />
               </div>
 
-              <div className="px-4 py-2 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600">
-                <span>
-                  Mode <strong>OpenStreetMap (Gratis)</strong> — tidak memerlukan API key.
-                  {!canUseInteractiveMap && mapsAuthFailed
-                    ? ' (Google Maps key dibatasi domain ini)'
-                    : ' Geser pin Asal/Tujuan untuk menyesuaikan titik.'}
-                </span>
-                {originPlace && destPlace && (
+              {originPlace && destPlace && (
+                <div className="px-4 py-2 bg-slate-50 border-t border-slate-200 flex items-center justify-end text-[11px]">
                   <a
                     href={buildGoogleMapsRouteLink(originPlace, destPlace)}
                     target="_blank"
@@ -2288,8 +2279,8 @@ const TransporterWorkspace: React.FC<TransporterPanelProps & { hasMapsKey: boole
                     Buka Navigasi Rute
                     <ExternalLink className="w-3 h-3" />
                   </a>
-                )}
-              </div>
+                </div>
+              )}
             </>
           )}
         </div>
