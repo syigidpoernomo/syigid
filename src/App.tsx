@@ -2721,17 +2721,22 @@ export default function App() {
     [requestStrictPinAuthority, userProfile]
   );
 
-  // Automatic status transitions (QR Scan, Auto GPS, Transporter buttons) can advance up to TIBA_TUJUAN (Menunggu Diterima PIC)
-  // SELESAI can ONLY be reached through PIC Storage Event confirmation (handleConfirmShipmentEventReceipt)
+  // Automatic status transitions (QR Scan, Auto GPS) advance strictly forward up to TIBA_TUJUAN (Menunggu Diterima PIC).
+  // Deliberate manual override (kendala) may move between DISIAPKAN / DALAM_PERJALANAN / TIBA_TUJUAN.
+  // SELESAI can ONLY be reached through PIC Storage Event/Booth confirmation.
   const handleAutoAdvanceShipment = useCallback(
-    (id: string, updater: (s: CourierShipment) => CourierShipment) => {
+    (
+      id: string,
+      updater: (s: CourierShipment) => CourierShipment,
+      options?: { allowManualOverride?: boolean }
+    ) => {
       const current = shipmentsRef.current.find((s) => s.id === id);
       if (!current) return;
       const next = updater(current);
       const currentRank = SHIPMENT_STATUS_RANK[current.status] ?? 0;
       const nextRank = SHIPMENT_STATUS_RANK[next.status] ?? 0;
       let sanitized: CourierShipment =
-        nextRank < currentRank
+        !options?.allowManualOverride && nextRank < currentRank
           ? { ...next, status: current.status, progressPercent: current.progressPercent }
           : next;
       if (sanitized.status === 'SELESAI' && current.status !== 'SELESAI') {

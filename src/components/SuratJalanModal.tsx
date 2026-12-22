@@ -231,6 +231,7 @@ export const SuratJalanModal: React.FC<SuratJalanModalProps> = ({ data, onClose 
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [activeRefFilter, setActiveRefFilter] = useState<string>('ALL');
+  const [docNoOverrides, setDocNoOverrides] = useState<Record<string, string>>({});
 
   useEffect(() => {
     if (!data) {
@@ -238,6 +239,7 @@ export const SuratJalanModal: React.FC<SuratJalanModalProps> = ({ data, onClose 
       setShowEditFields(false);
       setCopied(false);
       setActiveRefFilter('ALL');
+      setDocNoOverrides({});
       return;
     }
     setDocNo(data.documentNo);
@@ -251,6 +253,7 @@ export const SuratJalanModal: React.FC<SuratJalanModalProps> = ({ data, onClose 
     setShowEditFields(false);
     setCopied(false);
     setActiveRefFilter('ALL');
+    setDocNoOverrides({});
   }, [data]);
 
   const docGroups = useMemo(() => {
@@ -317,7 +320,9 @@ export const SuratJalanModal: React.FC<SuratJalanModalProps> = ({ data, onClose 
 
   const displayDate = formatDateId(data.issuedAt);
   const displayTime = formatTimeId(data.issuedAt);
-  const effectiveDocNo = activeGroup ? activeGroup.docNo : docNo.trim() || data.documentNo;
+  const effectiveDocNo = activeGroup
+    ? docNoOverrides[activeGroup.referenceNo]?.trim() || activeGroup.docNo
+    : docNo.trim() || data.documentNo;
   const effectiveSender = senderName.trim() || data.senderName;
   const effectiveRecipient = recipientName.trim() || data.recipientName;
 
@@ -897,12 +902,13 @@ export const SuratJalanModal: React.FC<SuratJalanModalProps> = ({ data, onClose 
               onClick={() => setShowEditFields((v) => !v)}
               className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border transition-colors ${
                 showEditFields
-                  ? 'bg-slate-100 text-slate-900 border-slate-300'
+                  ? 'bg-blue-50 text-blue-800 border-blue-300'
                   : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
               }`}
+              title="Ubah sementara teks header dokumen untuk keperluan cetak PDF"
             >
               <SlidersHorizontal className="w-3.5 h-3.5" />
-              Edit Info
+              {showEditFields ? 'Tutup Edit' : 'Edit Info'}
             </button>
 
             <button
@@ -992,7 +998,9 @@ export const SuratJalanModal: React.FC<SuratJalanModalProps> = ({ data, onClose 
                           }</div>
                         </div>
                         <div style="text-align:right;font-size:11px;">
-                          <div style="font-family:monospace;font-size:13px;font-weight:700;">${escapeHtml(g.docNo)}</div>
+                          <div style="font-family:monospace;font-size:13px;font-weight:700;">${escapeHtml(
+                            docNoOverrides[g.referenceNo]?.trim() || g.docNo
+                          )}</div>
                           <div>Tanggal: ${escapeHtml(displayDate)}</div>
                           ${data.resi ? `<div style="font-family:monospace;color:#1d4ed8;">Resi: ${escapeHtml(data.resi)}</div>` : ''}
                         </div>
@@ -1065,15 +1073,56 @@ export const SuratJalanModal: React.FC<SuratJalanModalProps> = ({ data, onClose 
 
         {/* Optional Quick-Edit Metadata Drawer */}
         {showEditFields && (
-          <div className="px-4 sm:px-5 py-3.5 bg-slate-50 border-b border-slate-200 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs shrink-0">
+          <div className="px-4 sm:px-5 py-3.5 bg-blue-50/40 border-b border-blue-200 space-y-3 text-xs shrink-0">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-[11px] text-blue-950">
+                <strong className="font-semibold">Penyesuaian Teks Cetakan:</strong> Perubahan
+                langsung tampil di pratinjau &amp; PDF di bawah tanpa mengubah data asli di sistem.
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDocNo(data.documentNo);
+                    setSenderName(data.senderName);
+                    setSenderAddress(data.senderAddress || '');
+                    setRecipientName(data.recipientName);
+                    setRecipientAddress(data.recipientAddress || '');
+                    setCourierName(data.courierName || '');
+                    setVehicleLabel(data.vehicleLabel || '');
+                    setNotes(data.notes || '');
+                    setDocNoOverrides({});
+                  }}
+                  className="px-2.5 py-1 text-[11px] font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50"
+                >
+                  Reset
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowEditFields(false)}
+                  className="px-2.5 py-1 text-[11px] font-semibold text-white bg-slate-900 rounded-md hover:bg-slate-800"
+                >
+                  Selesai
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             <div>
               <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                No. Surat Jalan
+                No. Surat Jalan{activeGroup ? ` (${activeGroup.referenceNo})` : ''}
               </label>
               <input
                 type="text"
-                value={docNo}
-                onChange={(e) => setDocNo(e.target.value)}
+                value={activeGroup ? docNoOverrides[activeGroup.referenceNo] ?? activeGroup.docNo : docNo}
+                onChange={(e) => {
+                  if (activeGroup) {
+                    const val = e.target.value;
+                    setDocNoOverrides((prev) => ({ ...prev, [activeGroup.referenceNo]: val }));
+                  } else {
+                    setDocNo(e.target.value);
+                  }
+                }}
                 className="w-full px-2.5 py-1.5 font-mono bg-white border border-slate-300 rounded-md focus:outline-none focus:border-blue-600"
               />
             </div>
@@ -1146,6 +1195,7 @@ export const SuratJalanModal: React.FC<SuratJalanModalProps> = ({ data, onClose 
                 placeholder="Contoh: Packing 2 kardus, harap cek segel"
                 className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-md focus:outline-none focus:border-blue-600"
               />
+            </div>
             </div>
           </div>
         )}

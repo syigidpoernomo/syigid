@@ -158,7 +158,11 @@ interface TransporterPanelProps {
     updater: (s: CourierShipment) => CourierShipment,
     options?: { pinAlreadyVerified?: boolean }
   ) => void;
-  onAutoAdvanceShipment?: (id: string, updater: (s: CourierShipment) => CourierShipment) => void;
+  onAutoAdvanceShipment?: (
+    id: string,
+    updater: (s: CourierShipment) => CourierShipment,
+    options?: { allowManualOverride?: boolean }
+  ) => void;
   onRequestKmPin?: (actionDescription: string, onAuthorized: () => void) => void;
   onOpenPinSettings?: () => void;
   onConfirmEventReceipt?: (
@@ -742,6 +746,12 @@ const TransporterWorkspace: React.FC<TransporterPanelProps & { hasMapsKey: boole
   // Expandable status timeline logs per shipment
   const [expandedLogId, setExpandedLogId] = useState<string | null>(null);
 
+  // Deliberate manual status override modal (only for issues/kendala with GPS/QR)
+  const [manualStatusTarget, setManualStatusTarget] = useState<CourierShipment | null>(null);
+  const [manualStatusValue, setManualStatusValue] = useState<ShipmentStatus>('DALAM_PERJALANAN');
+  const [manualStatusReason, setManualStatusReason] = useState('');
+  const [manualStatusError, setManualStatusError] = useState<string | null>(null);
+
   // Live GPS Geofencing Auto-Status state
   const [activeGpsShipmentId, setActiveGpsShipmentId] = useState<string | null>(null);
   const [gpsMetrics, setGpsMetrics] = useState<{
@@ -1276,26 +1286,82 @@ const TransporterWorkspace: React.FC<TransporterPanelProps & { hasMapsKey: boole
   };
 
   const handleAutoAdvanceStatus = useCallback(
-    (shipmentId: string, nextStatus: ShipmentStatus, reason: string) => {
+    (
+      shipmentId: string,
+      nextStatus: ShipmentStatus,
+      reason: string,
+      options?: { allowManualOverride?: boolean }
+    ) => {
       const nowIso = new Date().toISOString();
-      applyAutoShipmentUpdate(shipmentId, (s) => {
-        if (s.status === nextStatus) return s;
-        const nextLog: TrackingLog = {
-          id: `log-auto-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
-          timestamp: nowIso,
-          status: nextStatus,
-          message: reason,
-        };
-        return {
-          ...s,
-          status: nextStatus,
-          progressPercent: buildStatusProgress(nextStatus),
-          logs: [nextLog, ...(s.logs || [])],
-        };
-      });
+      applyAutoShipmentUpdate(
+        shipmentId,
+        (s) => {
+          if (s.status === nextStatus) return s;
+          const nextLog: TrackingLog = {
+            id: `log-auto-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+            timestamp: nowIso,
+            status: nextStatus,
+            message: reason,
+          };
+          return {
+            ...s,
+            status: nextStatus,
+            progressPercent: buildStatusProgress(nextStatus),
+            logs: [nextLog, ...(s.logs || [])],
+          };
+        },
+        options
+      );
     },
     [applyAutoShipmentUpdate]
   );
+
+  const openManualStatusModal = useCallback((shipment: CourierShipment) => {
+    const suggestedNext: ShipmentStatus =
+      shipment.status === 'DISIAPKAN'
+        ? 'DALAM_PERJALANAN'
+        : shipment.status === 'DALAM_PERJALANAN'
+        ? 'TIBA_TUJUAN'
+        : 'DALAM_PERJALANAN';
+    setManualStatusTarget(shipment);
+    setManualStatusValue(suggestedNext);
+    setManualStatusReason('');
+    setManualStatusError(null);
+  }, []);
+
+  const handleConfirmManualStatusOverride = useCallback(() => {
+    if (!manualStatusTarget) return;
+    if (manualStatusValue === 'SELESAI') {
+      setManualStatusError(
+        'Status Selesai hanya bisa dikonfirmasi melalui penerimaan fisik oleh PIC tujuan.'
+      );
+      return;
+    }
+    const cleanReason = manualStatusReason.trim();
+    if (!cleanReason) {
+      setManualStatusError('Pilih atau tulis alasan kendala sebelum mengubah status.');
+      return;
+    }
+    if (manualStatusValue === manualStatusTarget.status) {
+      setManualStatusError('Pilih status yang berbeda dari status saat ini.');
+      return;
+    }
+
+    handleAutoAdvanceStatus(
+      manualStatusTarget.id,
+      manualStatusValue,
+      `[Manual · Kendala] ${cleanReason}`,
+      { allowManualOverride: true }
+    );
+    setSuccessMsg(
+      `Status ${manualStatusTarget.resi} diubah manual menjadi ${getStatusLabel(
+        manualStatusValue
+      )} (${cleanReason}).`
+    );
+    setManualStatusTarget(null);
+    setManualStatusReason('');
+    setManualStatusError(null);
+  }, [manualStatusTarget, manualStatusValue, manualStatusReason, handleAutoAdvanceStatus]);
 
   const stopLiveGpsTracking = useCallback(() => {
     if (gpsWatchIdRef.current !== null && navigator.geolocation) {
@@ -2677,7 +2743,7 @@ const TransporterWorkspace: React.FC<TransporterPanelProps & { hasMapsKey: boole
                     <th className="py-2.5 px-4 text-right whitespace-nowrap">Jarak (KM)</th>
                     <th
                       className="py-2.5 px-4 whitespace-nowrap"
-                      title="Status berubah otomatis melalui Scan QR atau Auto GPS dan tidak dapat diubah manual oleh siapa pun"
+                      title="Status berubah otomatis via Auto GPS / Scan QR. Gunakan Ubah Manual hanya jika ada kendala."
                     >
                       Status (Otomatis)
                     </th>
@@ -2932,42 +2998,17 @@ const TransporterWorkspace: React.FC<TransporterPanelProps & { hasMapsKey: boole
                             </div>
                           )}
 
-                          {/* Quick workflow actions */}
+                          {/* Automatic by default; deliberate manual override only when GPS/QR has an issue */}
                           <div className="mt-1.5 flex flex-wrap items-center gap-1">
-                            {s.status === 'DISIAPKAN' && (
+                            {s.status !== 'SELESAI' && (
                               <button
                                 type="button"
-                                onClick={() =>
-                                  handleAutoAdvanceStatus(
-                                    s.id,
-                                    'DALAM_PERJALANAN',
-                                    'Pengiriman dimulai oleh transporter'
-                                  )
-                                }
-                                className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium text-blue-800 bg-blue-50 border border-blue-200 rounded hover:bg-blue-100"
+                                onClick={() => openManualStatusModal(s)}
+                                title="Ubah status manual hanya jika terjadi kendala GPS atau QR"
+                                className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium text-slate-600 bg-white border border-slate-300 rounded hover:border-amber-400 hover:bg-amber-50 hover:text-amber-900 transition-colors"
                               >
-                                <Play className="w-2.5 h-2.5" />
-                                Mulai Kirim
-                              </button>
-                            )}
-                            {s.status === 'DALAM_PERJALANAN' && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  handleAutoAdvanceStatus(
-                                    s.id,
-                                    'TIBA_TUJUAN',
-                                    `Barang terkirim di tujuan · Menunggu diterima ${
-                                      s.destinationStorage === 'STORAGE_BOOTH'
-                                        ? 'PIC Storage Booth'
-                                        : 'PIC Storage Event'
-                                    }`
-                                  )
-                                }
-                                className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium text-amber-900 bg-amber-50 border border-amber-300 rounded hover:bg-amber-100"
-                              >
-                                <Flag className="w-2.5 h-2.5" />
-                                Tandai Terkirim
+                                <AlertTriangle className="w-2.5 h-2.5 text-amber-600" />
+                                Ubah Manual
                               </button>
                             )}
                             {canConfirmEventReceipt &&
@@ -3132,6 +3173,168 @@ const TransporterWorkspace: React.FC<TransporterPanelProps & { hasMapsKey: boole
       />
 
       <InputReviewModal review={reviewPayload} onClose={() => setReviewPayload(null)} />
+
+      {/* Manual Status Override Modal (only for GPS/QR issues) */}
+      {manualStatusTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-[1px] p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Ubah Status Pengiriman Manual"
+        >
+          <div className="bg-white border border-slate-200 rounded-xl shadow-xl w-full max-w-md overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-slate-200 flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900">
+                  Ubah Status Manual (Kendala)
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5 font-mono">
+                  {manualStatusTarget.resi} · Saat ini: {getStatusLabel(manualStatusTarget.status)}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setManualStatusTarget(null)}
+                className="p-1 text-slate-400 hover:text-slate-800 rounded"
+                aria-label="Tutup"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4 text-xs">
+              <div className="px-3 py-2.5 bg-amber-50 border border-amber-200 rounded-lg text-[11px] text-amber-900 leading-relaxed">
+                Status utama tetap berjalan otomatis lewat <strong>Auto GPS</strong> atau{' '}
+                <strong>Scan QR</strong>. Gunakan opsi ini hanya jika terjadi kendala di lapangan.
+                Perubahan akan tercatat di riwayat log pengiriman.
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="block font-semibold text-slate-700">Pilih Status Baru</label>
+                <div className="grid grid-cols-1 gap-1.5">
+                  {(
+                    [
+                      {
+                        value: 'DISIAPKAN',
+                        label: 'Disiapkan',
+                        desc: 'Barang masih di titik asal / belum berangkat',
+                      },
+                      {
+                        value: 'DALAM_PERJALANAN',
+                        label: 'Dalam Perjalanan',
+                        desc: 'Kurir sedang menuju lokasi tujuan',
+                      },
+                      {
+                        value: 'TIBA_TUJUAN',
+                        label: 'Menunggu Diterima PIC',
+                        desc: 'Barang sudah tiba, menunggu konfirmasi fisik PIC',
+                      },
+                    ] as Array<{ value: ShipmentStatus; label: string; desc: string }>
+                  ).map((opt) => {
+                    const isCurrent = manualStatusTarget.status === opt.value;
+                    const isSelected = manualStatusValue === opt.value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        disabled={isCurrent}
+                        onClick={() => {
+                          setManualStatusValue(opt.value);
+                          setManualStatusError(null);
+                        }}
+                        className={`text-left px-3 py-2 rounded-lg border transition-colors ${
+                          isCurrent
+                            ? 'bg-slate-50 border-slate-200 text-slate-400 cursor-not-allowed'
+                            : isSelected
+                            ? 'bg-blue-50 border-blue-600 text-blue-950'
+                            : 'bg-white border-slate-200 text-slate-800 hover:bg-slate-50'
+                        }`}
+                      >
+                        <div className="font-semibold flex items-center justify-between">
+                          <span>{opt.label}</span>
+                          {isCurrent && (
+                            <span className="text-[10px] font-normal text-slate-400">
+                              Status saat ini
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[11px] opacity-80 mt-0.5">{opt.desc}</div>
+                      </button>
+                    );
+                  })}
+                </div>
+                <p className="text-[10px] text-slate-500">
+                  Status <strong>Selesai</strong> tetap dikunci dan hanya bisa diaktifkan oleh PIC
+                  tujuan saat penerimaan fisik barang.
+                </p>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="block font-semibold text-slate-700">
+                  Alasan Kendala <span className="text-red-600">*</span>
+                </label>
+                <div className="flex flex-wrap gap-1.5">
+                  {[
+                    'Sinyal GPS / Internet bermasalah',
+                    'QR Code rusak / tidak terbaca',
+                    'Salah status sebelumnya',
+                    'Perangkat kurir terkendala',
+                  ].map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => {
+                        setManualStatusReason(preset);
+                        setManualStatusError(null);
+                      }}
+                      className={`px-2 py-1 text-[11px] rounded-md border transition-colors ${
+                        manualStatusReason === preset
+                          ? 'bg-slate-900 text-white border-slate-900'
+                          : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      {preset}
+                    </button>
+                  ))}
+                </div>
+                <input
+                  type="text"
+                  value={manualStatusReason}
+                  onChange={(e) => {
+                    setManualStatusReason(e.target.value);
+                    setManualStatusError(null);
+                  }}
+                  placeholder="Atau tulis alasan kendala secara singkat..."
+                  className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-blue-600"
+                />
+              </div>
+
+              {manualStatusError && (
+                <div className="px-3 py-2 bg-red-50 border border-red-200 rounded-lg text-[11px] text-red-700">
+                  {manualStatusError}
+                </div>
+              )}
+            </div>
+
+            <div className="px-5 py-3 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setManualStatusTarget(null)}
+                className="px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-100"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmManualStatusOverride}
+                className="px-3.5 py-2 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800"
+              >
+                Konfirmasi Ubah Status
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
