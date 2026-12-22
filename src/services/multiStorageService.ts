@@ -733,7 +733,7 @@ export function subscribeMultiStorageData(
 
     unsubscribers.push(
       onSnapshot(
-        query(collection(db, 'transfers'), where('orgScope', '==', ORG_SCOPE), limit(250)),
+        query(collection(db, 'transfers'), where('orgScope', '==', ORG_SCOPE), limit(500)),
         (snap) => {
           const list = snap.docs
             .map((d) => mapTransfer(d.data()))
@@ -1489,7 +1489,7 @@ export async function dispatchTransfer(
 ): Promise<TransferDocument> {
   const validItems = payload.items
     .filter((i) => Math.round(i.qtySent) > 0)
-    .slice(0, 50);
+    .slice(0, 150);
   if (validItems.length === 0) {
     throw new Error('Pilih minimal 1 barang dengan jumlah kirim > 0.');
   }
@@ -2328,6 +2328,212 @@ export async function dispatchBypassTokoToBooth(
 }
 
 /**
+ * Batched bulk bypass dispatch from Storage Toko -> Storage Booth.
+ * Pre-seeds missing products & Toko balances using writeBatch, then creates
+ * consolidated TOKO_TO_BOOTH transfer documents (max 100 SKUs per transaction)
+ * instead of 1 separate transfer per SKU.
+ */
+export async function dispatchBulkBypassTokoToBooth(
+  profile: UserProfile,
+  payload: {
+    tokoLocation: WarehouseLocation;
+    targetBooth: WarehouseLocation;
+    lines: Array<{
+      recordId: string;
+      stockItem: {
+        id: string;
+        barcode: string;
+        plu: string;
+        namaBarang: string;
+        sisaAvailableBeforeOut: number;
+      };
+      qty: number;
+    }>;
+    notes?: string;
+  }
+): Promise<{
+  transfers: TransferDocument[];
+  docNumberByRecordId: Record<string, string>;
+}> {
+  const cleanLines = payload.lines
+    .map((l) => ({ ...l, qty: Math.max(0, Math.round(l.qty)) }))
+    .filter((l) => l.qty > 0);
+  if (cleanLines.length === 0) {
+    return { transfers: [], docNumberByRecordId: {} };
+  }
+
+  // Group quantities by productId so duplicate lines aggregate cleanly
+  const aggregatedByProduct = new Map<
+    string,
+    {
+      productId: string;
+      barcode: string;
+      plu: string;
+      namaBarang: string;
+      totalQty: number;
+      seededBeforeOut: number;
+      recordIds: string[];
+    }
+  >();
+  for (const line of cleanLines) {
+    const productId = toSafeId(
+      line.stockItem.plu || line.stockItem.barcode || line.stockItem.id,
+      90
+    );
+    const prev = aggregatedByProduct.get(productId);
+    if (prev) {
+      prev.totalQty += line.qty;
+      prev.seededBeforeOut = Math.max(
+        prev.seededBeforeOut,
+        Math.round(line.stockItem.sisaAvailableBeforeOut || line.qty)
+      );
+      prev.recordIds.push(line.recordId);
+    } else {
+      aggregatedByProduct.set(productId, {
+        productId,
+        barcode: clampString(line.stockItem.barcode, 64),
+        plu: clampString(line.stockItem.plu, 64),
+        namaBarang: clampString(line.stockItem.namaBarang, 200, 'ITEM'),
+        totalQty: line.qty,
+        seededBeforeOut: Math.max(
+          line.qty,
+          Math.round(line.stockItem.sisaAvailableBeforeOut || line.qty)
+        ),
+        recordIds: [line.recordId],
+      });
+    }
+  }
+
+  const uniqueEntries = Array.from(aggregatedByProduct.values());
+
+  // 1. Pre-check existing products & Toko balances in parallel batches
+  const prodExistence = new Map<string, boolean>();
+  const tokoBalMap = new Map<string, { exists: boolean; phys: number }>();
+
+  for (const readChunk of chunkArray(uniqueEntries, 30)) {
+    await Promise.all(
+      readChunk.map(async (entry) => {
+        const prodRef = doc(db, 'products', entry.productId);
+        const tokoBalId = toSafeId(`${payload.tokoLocation.id}__${entry.productId}`, 120);
+        const tokoBalRef = doc(db, 'inventoryBalances', tokoBalId);
+        const [prodSnap, tokoSnap] = await Promise.all([
+          getDoc(prodRef),
+          getDoc(tokoBalRef),
+        ]);
+        prodExistence.set(entry.productId, prodSnap.exists());
+        tokoBalMap.set(entry.productId, {
+          exists: tokoSnap.exists(),
+          phys: tokoSnap.exists() ? Number(tokoSnap.data().physicalQty) || 0 : 0,
+        });
+      })
+    );
+  }
+
+  // 2. Batch-write any missing products & insufficient Toko balances (<= 350 ops per batch)
+  const batchOps: Array<(b: ReturnType<typeof writeBatch>) => void> = [];
+  for (const entry of uniqueEntries) {
+    if (!prodExistence.get(entry.productId)) {
+      const prodRef = doc(db, 'products', entry.productId);
+      batchOps.push((b) =>
+        b.set(prodRef, {
+          id: entry.productId,
+          barcode: entry.barcode,
+          plu: entry.plu,
+          namaBarang: entry.namaBarang,
+          unit: 'pcs',
+          isActive: true,
+          orgScope: ORG_SCOPE,
+          createdByUid: profile.uid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        })
+      );
+    }
+
+    const balInfo = tokoBalMap.get(entry.productId);
+    const currentPhys = balInfo?.phys ?? 0;
+    if (!balInfo?.exists || currentPhys < entry.totalQty) {
+      const tokoBalId = toSafeId(`${payload.tokoLocation.id}__${entry.productId}`, 120);
+      const tokoBalRef = doc(db, 'inventoryBalances', tokoBalId);
+      const seededPhys = Math.max(entry.totalQty, entry.seededBeforeOut);
+      if (balInfo?.exists) {
+        batchOps.push((b) =>
+          b.update(tokoBalRef, {
+            physicalQty: seededPhys,
+            updatedByUid: profile.uid,
+            updatedAt: serverTimestamp(),
+          })
+        );
+      } else {
+        batchOps.push((b) =>
+          b.set(tokoBalRef, {
+            id: tokoBalId,
+            locationId: payload.tokoLocation.id,
+            locationType: payload.tokoLocation.type,
+            productId: entry.productId,
+            plu: entry.plu,
+            barcode: entry.barcode,
+            namaBarang: entry.namaBarang,
+            physicalQty: seededPhys,
+            inTransitQty: 0,
+            orgScope: ORG_SCOPE,
+            updatedByUid: profile.uid,
+            updatedAt: serverTimestamp(),
+          })
+        );
+      }
+    }
+  }
+
+  for (const opChunk of chunkArray(batchOps, 350)) {
+    const batch = writeBatch(db);
+    for (const apply of opChunk) apply(batch);
+    await batch.commit();
+  }
+
+  // 3. Dispatch consolidated TOKO_TO_BOOTH transfer documents (100 SKUs per transaction)
+  const transfers: TransferDocument[] = [];
+  const docNumberByRecordId: Record<string, string> = {};
+  const chunks = chunkArray(uniqueEntries, 100);
+  for (let i = 0; i < chunks.length; i++) {
+    const chunk = chunks[i];
+    const partLabel = chunks.length > 1 ? ` (Bagian ${i + 1}/${chunks.length})` : '';
+    const trf = await dispatchTransfer(profile, {
+      flowType: 'TOKO_TO_BOOTH',
+      fromLocation: payload.tokoLocation,
+      toLocation: payload.targetBooth,
+      items: chunk.map((entry) => ({
+        product: {
+          id: entry.productId,
+          barcode: entry.barcode,
+          plu: entry.plu,
+          namaBarang: entry.namaBarang,
+          unit: 'pcs',
+          isActive: true,
+          orgScope: ORG_SCOPE,
+          createdByUid: profile.uid,
+        },
+        qtySent: entry.totalQty,
+      })),
+      notes: clampString(
+        payload.notes
+          ? `[Bypass Storage Toko → Booth]${partLabel} ${payload.notes}`
+          : `Bypass langsung dari Storage Toko ke Storage Booth (tanpa Storage Event)${partLabel}`,
+        400
+      ),
+    });
+    transfers.push(trf);
+    for (const entry of chunk) {
+      for (const recId of entry.recordIds) {
+        docNumberByRecordId[recId] = trf.docNumber;
+      }
+    }
+  }
+
+  return { transfers, docNumberByRecordId };
+}
+
+/**
  * Multi-item dispatch from Storage Event -> Storage Booth (EVENT_TO_BOOTH).
  * Ensures products & Event inventory balances reflect Event remaining stock before atomic transfer.
  */
@@ -2358,7 +2564,7 @@ export async function dispatchEventToBoothTransfer(
 ): Promise<TransferDocument> {
   const validLines = payload.items
     .filter((i) => Math.round(i.qtySent) > 0)
-    .slice(0, 50);
+    .slice(0, 150);
   if (validLines.length === 0) {
     throw new Error('Pilih minimal 1 barang dengan jumlah kirim > 0.');
   }
@@ -2613,7 +2819,7 @@ export function subscribeCourierShipments(
     return () => {};
   }
   return onSnapshot(
-    query(collection(db, 'courierShipments'), where('orgScope', '==', ORG_SCOPE), limit(200)),
+    query(collection(db, 'courierShipments'), where('orgScope', '==', ORG_SCOPE), limit(400)),
     (snap) => {
       const list = snap.docs
         .map((d) => mapCourierShipment(d.data()))
@@ -2675,10 +2881,10 @@ export async function createCloudCourierShipment(
       status:
         shipment.status === 'DALAM_PERJALANAN' ? 'DALAM_PERJALANAN' : 'DISIAPKAN',
       destinationStorage: shipment.destinationStorage || 'STORAGE_EVENT',
-      outboundIds: (shipment.outboundIds || []).slice(0, 50).map((id) => clampString(id, 128)),
+      outboundIds: (shipment.outboundIds || []).slice(0, 500).map((id) => clampString(id, 128)),
       itemsSummary: (shipment.itemsSummary || [])
         .filter((i) => i.qty > 0)
-        .slice(0, 50)
+        .slice(0, 500)
         .map((i) => ({
           itemId: clampString(i.itemId, 128, 'item'),
           plu: clampString(i.plu, 64),
@@ -2867,7 +3073,7 @@ export async function confirmCloudShipmentEventReceipt(
       return;
     }
 
-    const receiptItems = (receipt.items || []).slice(0, 50).map((it) => ({
+    const receiptItems = (receipt.items || []).slice(0, 500).map((it) => ({
       itemId: clampString(it.itemId, 128, 'item'),
       barcode: clampString(it.barcode || '', 64),
       plu: clampString(it.plu, 64),
@@ -3038,7 +3244,7 @@ export function subscribeBoothTransfers(
 
   if (isCentralRole(profile.role)) {
     return onSnapshot(
-      query(collection(db, 'transfers'), where('orgScope', '==', ORG_SCOPE), limit(250)),
+      query(collection(db, 'transfers'), where('orgScope', '==', ORG_SCOPE), limit(500)),
       (snap) => {
         const list = snap.docs
           .map((d) => mapTransfer(d.data()))

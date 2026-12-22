@@ -940,7 +940,7 @@ export function subscribeOpsRecords(
         'FINAL_OPNAME',
         'EVENT_OPNAME',
       ]),
-      limit(1000)
+      limit(2000)
     );
     unsubs.push(
       onSnapshot(
@@ -1030,7 +1030,7 @@ export function subscribeOpsRecords(
     };
   }
 
-  const q = query(collection(db, path), where('orgScope', '==', ORG_SCOPE), limit(1200));
+  const q = query(collection(db, path), where('orgScope', '==', ORG_SCOPE), limit(2500));
   return onSnapshot(
     q,
     (snap) => {

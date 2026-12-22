@@ -30,6 +30,7 @@ import {
   buildShipmentWhatsAppMessage,
   buildShipmentWhatsAppUrl,
 } from '../utils/shipmentShare';
+import { FreeOsmMap } from './FreeOsmMap';
 
 interface RouteReportModalProps {
   shipment: CourierShipment | null;
@@ -318,6 +319,10 @@ export const RouteReportModal: React.FC<RouteReportModalProps> = ({
   onClose,
 }) => {
   const [mapType, setMapType] = useState<StaticMapType>('roadmap');
+  const [mapsAuthFailed, setMapsAuthFailed] = useState(false);
+  const [mapProvider, setMapProvider] = useState<'google' | 'osm'>(() =>
+    hasMapsKey ? 'google' : 'osm'
+  );
   const [encodedPolyline, setEncodedPolyline] = useState<string>('');
   const [polylineReady, setPolylineReady] = useState(false);
 
@@ -332,6 +337,24 @@ export const RouteReportModal: React.FC<RouteReportModalProps> = ({
   const [exportingPng, setExportingPng] = useState(false);
   const [exportFeedback, setExportFeedback] = useState<string | null>(null);
   const [copiedProof, setCopiedProof] = useState(false);
+
+  useEffect(() => {
+    const onQuotaOrAuthFailure = () => setMapsAuthFailed(true);
+    window.addEventListener('gmp-quota-exceeded', onQuotaOrAuthFailure);
+    const win = window as Window & { gm_authFailure?: () => void };
+    const prev = win.gm_authFailure;
+    win.gm_authFailure = () => {
+      setMapsAuthFailed(true);
+      if (typeof prev === 'function') prev();
+    };
+    return () => {
+      window.removeEventListener('gmp-quota-exceeded', onQuotaOrAuthFailure);
+      win.gm_authFailure = prev;
+    };
+  }, []);
+
+  const canUseGoogleMaps = hasMapsKey && !mapsAuthFailed;
+  const activeMapProvider: 'google' | 'osm' = canUseGoogleMaps ? mapProvider : 'osm';
 
   const printFrameRef = useRef<HTMLIFrameElement | null>(null);
 
@@ -385,28 +408,29 @@ export const RouteReportModal: React.FC<RouteReportModalProps> = ({
     };
   }, [shipment, googleMapsDirectionsUrl]);
 
-  // 2. Reset polyline readiness when shipment changes (resolved via <RoutesPolylineLoader> when Maps key is present)
+  // 2. Reset polyline readiness when shipment changes (resolved via <RoutesPolylineLoader> when Google Maps key is active)
   useEffect(() => {
     setEncodedPolyline('');
-    if (!shipment || !hasCoords || !hasMapsKey) {
+    if (!shipment || !hasCoords || !canUseGoogleMaps) {
       setPolylineReady(true);
       return;
     }
     setPolylineReady(false);
-  }, [shipment?.id, hasCoords, hasMapsKey]);
+  }, [shipment?.id, hasCoords, canUseGoogleMaps]);
 
   const handlePolylineResolved = useCallback((encoded: string) => {
     setEncodedPolyline(encoded);
     setPolylineReady(true);
   }, []);
 
-  // 3. Fetch live Google Maps Static API PNG via server proxy (never permanently cached)
+  // 3. Fetch live Google Maps Static API PNG via server proxy (only when Google Maps is active)
   const fetchStaticMap = useCallback(async (forceRefresh = false) => {
-    if (!shipment || !hasCoords) {
+    if (!shipment || !hasCoords || !canUseGoogleMaps) {
       setMapDataUrl(null);
       setMapError(null);
       setMapErrorCode(null);
       setMapActivationUrl(null);
+      setMapLoading(false);
       return;
     }
     setMapLoading(true);
@@ -446,10 +470,7 @@ export const RouteReportModal: React.FC<RouteReportModalProps> = ({
         setMapDataUrl(null);
         setMapErrorCode(errBody.errorCode || null);
         setMapActivationUrl(errBody.activationUrl || null);
-        setMapError(
-          errBody.error ||
-            'Gambar peta Google Maps Static API tidak tersedia. Anda tetap dapat mengunduh PDF/PNG laporan lengkap beserta koordinat dan QR rute.'
-        );
+        setMapError(errBody.error || null);
         return;
       }
 
@@ -460,16 +481,16 @@ export const RouteReportModal: React.FC<RouteReportModalProps> = ({
       setMapDataUrl(null);
       setMapErrorCode(null);
       setMapActivationUrl(null);
-      setMapError('Gagal menghubungi server peta statis. Laporan PDF/PNG tetap dapat diunduh.');
+      setMapError(null);
     } finally {
       setMapLoading(false);
     }
-  }, [shipment, hasCoords, encodedPolyline, mapType]);
+  }, [shipment, hasCoords, canUseGoogleMaps, encodedPolyline, mapType]);
 
   useEffect(() => {
-    if (!shipment || !hasCoords || !polylineReady) return;
+    if (!shipment || !hasCoords || !polylineReady || !canUseGoogleMaps) return;
     void fetchStaticMap();
-  }, [shipment, hasCoords, polylineReady, fetchStaticMap]);
+  }, [shipment, hasCoords, polylineReady, canUseGoogleMaps, fetchStaticMap]);
 
   if (!shipment) return null;
 
@@ -938,7 +959,7 @@ export const RouteReportModal: React.FC<RouteReportModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-slate-900/55 backdrop-blur-[1px]">
-      {hasMapsKey && hasCoords && (
+      {canUseGoogleMaps && hasCoords && (
         <RoutesPolylineLoader
           origin={{ lat: shipment.origin.lat, lng: shipment.origin.lng }}
           destination={{ lat: shipment.destination.lat, lng: shipment.destination.lng }}
@@ -1048,30 +1069,58 @@ export const RouteReportModal: React.FC<RouteReportModalProps> = ({
               </button>
             </div>
 
-            {hasCoords && (
-              <div className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
-                <button
-                  type="button"
-                  onClick={() => setMapType('roadmap')}
-                  className={`px-2.5 py-1 text-[11px] font-medium rounded-md transition-colors ${
-                    mapType === 'roadmap'
-                      ? 'bg-white text-slate-900 shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  Peta Jalan
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setMapType('hybrid')}
-                  className={`px-2.5 py-1 text-[11px] font-medium rounded-md transition-colors ${
-                    mapType === 'hybrid'
-                      ? 'bg-white text-slate-900 shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  Satelit
-                </button>
+            {hasCoords && canUseGoogleMaps && (
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
+                  <button
+                    type="button"
+                    onClick={() => setMapProvider('google')}
+                    className={`px-2.5 py-1 text-[11px] font-medium rounded-md transition-colors ${
+                      activeMapProvider === 'google'
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Google Maps
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMapProvider('osm')}
+                    className={`px-2.5 py-1 text-[11px] font-medium rounded-md transition-colors ${
+                      activeMapProvider === 'osm'
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    OpenStreetMap
+                  </button>
+                </div>
+                {activeMapProvider === 'google' && (
+                  <div className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
+                    <button
+                      type="button"
+                      onClick={() => setMapType('roadmap')}
+                      className={`px-2.5 py-1 text-[11px] font-medium rounded-md transition-colors ${
+                        mapType === 'roadmap'
+                          ? 'bg-white text-slate-900 shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      Peta Jalan
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setMapType('hybrid')}
+                      className={`px-2.5 py-1 text-[11px] font-medium rounded-md transition-colors ${
+                        mapType === 'hybrid'
+                          ? 'bg-white text-slate-900 shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      Satelit
+                    </button>
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -1083,24 +1132,26 @@ export const RouteReportModal: React.FC<RouteReportModalProps> = ({
             </div>
           )}
 
-          {/* Static Google Maps Image Preview */}
+          {/* Interactive / Static Route Map Preview */}
           <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
             <div className="px-4 py-2.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs">
               <div className="flex items-center gap-2 font-semibold text-slate-800">
                 <MapPin className="w-3.5 h-3.5 text-blue-700" />
-                <span>Peta Rute Google Maps (Pin A: Asal → Pin B: Tujuan)</span>
+                <span>Peta Rute Perjalanan (Pin A: Asal → Pin B: Tujuan)</span>
               </div>
               {hasCoords && (
                 <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    disabled={mapLoading}
-                    onClick={() => void fetchStaticMap(true)}
-                    className="inline-flex items-center gap-1 text-[11px] text-slate-500 hover:text-slate-900 disabled:opacity-40"
-                  >
-                    <RefreshCw className={`w-3 h-3 ${mapLoading ? 'animate-spin' : ''}`} />
-                    Muat Ulang
-                  </button>
+                  {activeMapProvider === 'google' && (
+                    <button
+                      type="button"
+                      disabled={mapLoading}
+                      onClick={() => void fetchStaticMap(true)}
+                      className="inline-flex items-center gap-1 text-[11px] text-slate-500 hover:text-slate-900 disabled:opacity-40"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${mapLoading ? 'animate-spin' : ''}`} />
+                      Muat Ulang
+                    </button>
+                  )}
                   <a
                     href={googleMapsDirectionsUrl}
                     target="_blank"
@@ -1125,14 +1176,14 @@ export const RouteReportModal: React.FC<RouteReportModalProps> = ({
                   perjalanan dengan rincian alamat, KM odometer, barang, dan QR link Google Maps.
                 </p>
               </div>
-            ) : mapLoading ? (
-              <div className="h-[280px] flex flex-col items-center justify-center gap-2.5 text-slate-500 bg-slate-50">
+            ) : activeMapProvider === 'google' && mapLoading ? (
+              <div className="h-[300px] flex flex-col items-center justify-center gap-2.5 text-slate-500 bg-slate-50">
                 <Loader2 className="w-6 h-6 animate-spin text-blue-700" />
                 <span className="text-xs font-medium">
-                  Menyiapkan gambar peta rute Google Maps...
+                  Menyiapkan peta rute perjalanan...
                 </span>
               </div>
-            ) : mapDataUrl ? (
+            ) : activeMapProvider === 'google' && mapDataUrl ? (
               <div className="bg-slate-100">
                 <img
                   src={mapDataUrl}
@@ -1140,9 +1191,9 @@ export const RouteReportModal: React.FC<RouteReportModalProps> = ({
                   className="w-full h-auto block"
                 />
               </div>
-            ) : hasMapsKey ? (
+            ) : activeMapProvider === 'google' && canUseGoogleMaps ? (
               <div className="space-y-0">
-                <div className="h-[300px] w-full bg-slate-100">
+                <div className="h-[320px] w-full bg-slate-100">
                   <GoogleMap
                     mapId="DEMO_MAP_ID"
                     mapTypeId={mapType}
@@ -1189,12 +1240,8 @@ export const RouteReportModal: React.FC<RouteReportModalProps> = ({
                       )}
                   </GoogleMap>
                 </div>
-                <div className="px-3.5 py-2 bg-slate-50 border-t border-slate-200 text-[11px] text-slate-600 flex flex-wrap items-center justify-between gap-2">
-                  <span>
-                    Menampilkan pratinjau rute interaktif Google Maps. Unduhan PDF/PNG tetap lengkap
-                    dengan koordinat GPS, daftar barang, dan QR Code rute.
-                  </span>
-                  {mapErrorCode === 'API_NOT_ACTIVATED' && mapActivationUrl ? (
+                {mapErrorCode === 'API_NOT_ACTIVATED' && mapActivationUrl && (
+                  <div className="px-3.5 py-2 bg-slate-50 border-t border-slate-200 text-[11px] text-slate-600 flex items-center justify-end">
                     <a
                       href={mapActivationUrl}
                       target="_blank"
@@ -1204,28 +1251,30 @@ export const RouteReportModal: React.FC<RouteReportModalProps> = ({
                       Aktifkan Maps Static API untuk gambar PDF/PNG
                       <ExternalLink className="w-3 h-3" />
                     </a>
-                  ) : mapError ? (
-                    <span className="text-slate-500 font-medium" title={mapError}>
-                      Mode interaktif aktif
-                    </span>
-                  ) : null}
-                </div>
+                  </div>
+                )}
+                {mapError && !mapActivationUrl && (
+                  <span className="sr-only">{mapError}</span>
+                )}
               </div>
             ) : (
-              <div className="p-6 space-y-2.5 bg-amber-50/60 text-xs text-amber-950">
-                <div className="flex items-start gap-2.5">
-                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-                  <div className="space-y-1">
-                    <div className="font-semibold">Pratinjau peta Google Maps belum tersedia</div>
-                    <p className="text-[11px] text-amber-900/90 leading-relaxed">
-                      {mapError ||
-                        'Kunci API Google Maps belum dikonfigurasi pada perangkat/server ini.'}{' '}
-                      Anda tetap dapat mengunduh <strong>PDF Laporan</strong>,{' '}
-                      <strong>Gambar Kartu (PNG)</strong>, atau <strong>Bagikan ke WhatsApp</strong>{' '}
-                      lengkap dengan koordinat GPS dan QR Code rute Google Maps.
-                    </p>
-                  </div>
-                </div>
+              <div className="h-[320px] w-full bg-slate-100 relative">
+                <FreeOsmMap
+                  origin={shipment.origin}
+                  destination={shipment.destination}
+                  courierPosition={
+                    shipment.currentPosition &&
+                    (shipment.currentPosition.lat !== 0 || shipment.currentPosition.lng !== 0)
+                      ? shipment.currentPosition
+                      : null
+                  }
+                  pickMode={null}
+                  canDragPins={false}
+                  onPickLocation={() => {}}
+                  onComputingChange={() => {}}
+                  onDistanceComputed={() => {}}
+                  onRouteError={() => {}}
+                />
               </div>
             )}
           </div>

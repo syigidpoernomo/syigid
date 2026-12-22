@@ -108,6 +108,7 @@ import {
 } from './types/multiStorage';
 import {
   DEFAULT_EVENT_WAREHOUSE_ID,
+  DEFAULT_TOKO_ID,
   cancelTransfer,
   confirmCloudShipmentEventReceipt,
   confirmNewDirectOutboundCloudReceipt,
@@ -118,6 +119,7 @@ import {
   createMultipleBooths,
   deleteBoothLocation,
   deleteCloudCourierShipment,
+  dispatchBulkBypassTokoToBooth,
   dispatchBypassTokoToBooth,
   dispatchEventToBoothTransfer,
   ensureUserProfile,
@@ -356,6 +358,7 @@ export default function App() {
     readStorage<number>(STORAGE_KEYS.whitewashVersion, 0)
   );
   const [whitewashSyncNotice, setWhitewashSyncNotice] = useState<string | null>(null);
+  const [cloudSyncError, setCloudSyncError] = useState<string | null>(null);
   const whitewashCutoffIsoRef = React.useRef<string>(whitewashCutoffIso);
   const appliedWhitewashVersionRef = React.useRef<number>(whitewashVersion);
   const roleSyncTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -2401,61 +2404,76 @@ export default function App() {
 
       if (validLines.length === 0) return [];
 
-      // Create 1 consolidated direct handoff shipment to Storage Event when Transporter menu is disabled
-      let directShipment: CourierShipment | null = null;
+      // Create consolidated direct handoff shipment(s) to Storage Event when Transporter menu is disabled.
+      // Automatically chunks at 400 SKUs per shipment document so large batches never get truncated.
+      const SHIPMENT_CHUNK_SIZE = 400;
+      const directShipments: CourierShipment[] = [];
+      const shipmentIdByRecordId = new Map<string, string>();
       if (
         !featureSettings.enableTransporterMenu &&
         !payload.bypassToBooth &&
         effectiveDestinationStorage === 'STORAGE_EVENT'
       ) {
-        const directId = `direct-out-${nowTs}-${Math.random().toString(36).slice(2, 5)}`;
-        const directResi = `TKO-${dateCode}-${batchSuffix}`;
-        const totalQty = validLines.reduce((sum, l) => sum + l.qty, 0);
-        directShipment = {
-          id: directId,
-          resi: directResi,
-          courierName: 'Storage Toko (Langsung)',
-          courierPhone: '-',
-          vehicleLabel: 'Tanpa Menu Pengiriman',
-          destinationStorage: 'STORAGE_EVENT',
-          status: 'TIBA_TUJUAN',
-          progressPercent: 90,
-          trackingMode: 'IDLE',
-          origin: {
-            name: 'Storage Toko (Gudang Utama)',
-            address: 'Penyerahan langsung tanpa Menu Pengiriman',
-            lat: 0,
-            lng: 0,
-          },
-          destination: {
-            name: payload.recipient || 'Storage Event',
-            address: 'Menunggu konfirmasi penerimaan PIC Storage Event',
-            lat: 0,
-            lng: 0,
-          },
-          itemsSummary: validLines.map((l) => ({
-            itemId: l.target.id,
-            plu: l.target.plu,
-            namaBarang: l.target.namaBarang,
-            qty: l.qty,
-          })),
-          outboundIds: validLines.map((l) => l.recordId),
-          logs: [
-            {
-              id: `log-arr-${nowTs}`,
-              timestamp: nowIso,
-              status: 'TIBA_TUJUAN',
-              message: `Barang siap diterima di Storage Event (tanpa Menu Pengiriman) · ${validLines.length} SKU (${totalQty} pcs)`,
+        const chunkCount = Math.ceil(validLines.length / SHIPMENT_CHUNK_SIZE);
+        for (let c = 0; c < chunkCount; c++) {
+          const chunk = validLines.slice(
+            c * SHIPMENT_CHUNK_SIZE,
+            (c + 1) * SHIPMENT_CHUNK_SIZE
+          );
+          const partSuffix = chunkCount > 1 ? `-P${c + 1}` : '';
+          const directId = `direct-out-${nowTs}-${c}-${Math.random().toString(36).slice(2, 5)}`;
+          const directResi = `TKO-${dateCode}-${batchSuffix}${partSuffix}`;
+          const totalQty = chunk.reduce((sum, l) => sum + l.qty, 0);
+          const partLabel = chunkCount > 1 ? ` (Bagian ${c + 1}/${chunkCount})` : '';
+          directShipments.push({
+            id: directId,
+            resi: directResi,
+            courierName: 'Storage Toko (Langsung)',
+            courierPhone: '-',
+            vehicleLabel: 'Tanpa Menu Pengiriman',
+            destinationStorage: 'STORAGE_EVENT',
+            status: 'TIBA_TUJUAN',
+            progressPercent: 90,
+            trackingMode: 'IDLE',
+            origin: {
+              name: 'Storage Toko (Gudang Utama)',
+              address: 'Penyerahan langsung tanpa Menu Pengiriman',
+              lat: 0,
+              lng: 0,
             },
-            {
-              id: `log-out-${nowTs}`,
-              timestamp: nowIso,
-              status: 'DALAM_PERJALANAN',
-              message: `Dikeluarkan sekaligus dari Storage Toko menuju ${payload.recipient || 'Storage Event'}`,
+            destination: {
+              name: payload.recipient || 'Storage Event',
+              address: 'Menunggu konfirmasi penerimaan PIC Storage Event',
+              lat: 0,
+              lng: 0,
             },
-          ],
-          createdAt: nowIso,
-        };
+            itemsSummary: chunk.map((l) => ({
+              itemId: l.target.id,
+              plu: l.target.plu,
+              namaBarang: l.target.namaBarang,
+              qty: l.qty,
+            })),
+            outboundIds: chunk.map((l) => l.recordId),
+            logs: [
+              {
+                id: `log-arr-${nowTs}-${c}`,
+                timestamp: nowIso,
+                status: 'TIBA_TUJUAN',
+                message: `Barang siap diterima di Storage Event (tanpa Menu Pengiriman)${partLabel} · ${chunk.length} SKU (${totalQty} pcs)`,
+              },
+              {
+                id: `log-out-${nowTs}-${c}`,
+                timestamp: nowIso,
+                status: 'DALAM_PERJALANAN',
+                message: `Dikeluarkan sekaligus dari Storage Toko menuju ${payload.recipient || 'Storage Event'}${partLabel}`,
+              },
+            ],
+            createdAt: nowIso,
+          });
+          for (const l of chunk) {
+            shipmentIdByRecordId.set(l.recordId, directId);
+          }
+        }
       }
 
       const newRecords: OutboundRecord[] = validLines.map((l) => ({
@@ -2471,7 +2489,7 @@ export default function App() {
         recipient: payload.recipient,
         notes: payload.notes,
         destinationStorage: effectiveDestinationStorage,
-        shipmentId: directShipment?.id,
+        shipmentId: shipmentIdByRecordId.get(l.recordId),
         bypassToBooth: payload.bypassToBooth,
         targetBoothId: payload.targetBoothId,
         targetBoothName: payload.targetBoothName,
@@ -2503,12 +2521,23 @@ export default function App() {
 
       setOutbounds((prev) => [...newRecords, ...prev]);
 
-      if (directShipment) {
-        setShipments((prev) => [directShipment!, ...prev]);
+      if (directShipments.length > 0) {
+        setShipments((prev) => [...directShipments, ...prev]);
         if (userProfile && userProfile.isActive && userProfile.role !== 'PENDING') {
-          void createAndArriveDirectTokoShipment(userProfile, directShipment).catch((err) => {
-            console.error('Cloud direct handoff shipment sync error:', err);
-          });
+          void (async () => {
+            try {
+              for (const sh of directShipments) {
+                await createAndArriveDirectTokoShipment(userProfile, sh);
+              }
+              setCloudSyncError(null);
+            } catch (err) {
+              console.error('Cloud direct handoff shipment sync error:', err);
+              const detail = err instanceof Error ? err.message : 'Gagal terhubung ke database.';
+              setCloudSyncError(
+                `Pengiriman massal ke Storage Event belum tersinkron penuh ke cloud (${detail}).`
+              );
+            }
+          })();
         }
       }
 
@@ -2519,37 +2548,54 @@ export default function App() {
         userProfile.isActive &&
         userProfile.role !== 'PENDING'
       ) {
-        const tokoLoc = cloudLocations.find((l) => l.type === 'TOKO');
+        const tokoLoc: WarehouseLocation = cloudLocations.find((l) => l.type === 'TOKO') || {
+          id: DEFAULT_TOKO_ID,
+          code: 'GDG-TOKO',
+          name: 'Storage Toko (Gudang Utama)',
+          type: 'TOKO',
+          address: 'Gudang Storage Toko',
+          isActive: true,
+          orgScope: 'kartustok-internal',
+          createdByUid: userProfile.uid,
+        };
         const targetBooth = cloudLocations.find((l) => l.id === payload.targetBoothId);
-        if (tokoLoc && targetBooth) {
-          void (async () => {
-            for (const l of validLines) {
-              try {
-                const transferDoc = await dispatchBypassTokoToBooth(userProfile, {
-                  tokoLocation: tokoLoc,
-                  targetBooth,
-                  stockItem: {
-                    id: l.target.id,
-                    barcode: l.target.barcode,
-                    plu: l.target.plu,
-                    namaBarang: l.target.namaBarang,
-                    sisaAvailableBeforeOut: l.computedBefore ? l.computedBefore.sisa : l.qty,
-                  },
-                  qty: l.qty,
-                  notes: payload.notes,
-                });
-                setOutbounds((prev) =>
-                  prev.map((rec) =>
-                    rec.id === l.recordId
-                      ? { ...rec, transferDocNumber: transferDoc.docNumber }
-                      : rec
-                  )
-                );
-              } catch (err) {
-                console.error('Bulk bypass transfer sync warning:', err);
-              }
-            }
-          })();
+        if (targetBooth) {
+          void dispatchBulkBypassTokoToBooth(userProfile, {
+            tokoLocation: tokoLoc,
+            targetBooth,
+            lines: validLines.map((l) => ({
+              recordId: l.recordId,
+              stockItem: {
+                id: l.target.id,
+                barcode: l.target.barcode,
+                plu: l.target.plu,
+                namaBarang: l.target.namaBarang,
+                sisaAvailableBeforeOut: l.computedBefore ? l.computedBefore.sisa : l.qty,
+              },
+              qty: l.qty,
+            })),
+            notes: payload.notes,
+          })
+            .then(({ docNumberByRecordId }) => {
+              setOutbounds((prev) =>
+                prev.map((rec) => {
+                  const docNo = docNumberByRecordId[rec.id];
+                  return docNo ? { ...rec, transferDocNumber: docNo } : rec;
+                })
+              );
+              setCloudSyncError(null);
+            })
+            .catch((err) => {
+              console.error('Bulk bypass transfer sync warning:', err);
+              const detail = err instanceof Error ? err.message : 'Gagal terhubung ke database.';
+              setCloudSyncError(
+                `Pengiriman massal ke ${targetBooth.name} gagal tersinkron ke cloud (${detail}).`
+              );
+            });
+        } else {
+          setCloudSyncError(
+            `Lokasi booth tujuan (${payload.targetBoothName || payload.targetBoothId}) tidak ditemukan di cloud. Coba muat ulang halaman.`
+          );
         }
       }
 
@@ -2565,18 +2611,71 @@ export default function App() {
 
   const handleCreateShipment = useCallback(
     (shipment: CourierShipment) => {
-      setShipments((prev) => [shipment, ...prev]);
-      if (shipment.outboundIds.length > 0) {
+      const MAX_SHIPMENT_ITEMS = 400;
+      const totalItems = Math.max(shipment.outboundIds.length, shipment.itemsSummary.length);
+      const chunks: CourierShipment[] = [];
+
+      if (totalItems <= MAX_SHIPMENT_ITEMS) {
+        chunks.push(shipment);
+      } else {
+        const chunkCount = Math.ceil(totalItems / MAX_SHIPMENT_ITEMS);
+        for (let i = 0; i < chunkCount; i++) {
+          const start = i * MAX_SHIPMENT_ITEMS;
+          const end = start + MAX_SHIPMENT_ITEMS;
+          const partOutIds = shipment.outboundIds.slice(start, end);
+          const partSummary = shipment.itemsSummary.slice(start, end);
+          const partQty = partSummary.reduce((sum, it) => sum + (it.qty || 0), 0);
+          chunks.push({
+            ...shipment,
+            id: `${shipment.id}-p${i + 1}`,
+            resi: `${shipment.resi}-P${i + 1}`,
+            outboundIds: partOutIds,
+            itemsSummary: partSummary,
+            logs: [
+              {
+                id: `log-chunk-${Date.now()}-${i}`,
+                timestamp: shipment.createdAt || new Date().toISOString(),
+                status: shipment.status,
+                message: `Bagian ${i + 1}/${chunkCount} dari resi ${shipment.resi} · ${partSummary.length} baris (${partQty} pcs)`,
+              },
+              ...(shipment.logs || []),
+            ],
+          });
+        }
+      }
+
+      setShipments((prev) => [...chunks, ...prev]);
+
+      const outboundToShipmentId = new Map<string, string>();
+      for (const ch of chunks) {
+        for (const oid of ch.outboundIds) {
+          outboundToShipmentId.set(oid, ch.id);
+        }
+      }
+      if (outboundToShipmentId.size > 0) {
         setOutbounds((prev) =>
-          prev.map((o) =>
-            shipment.outboundIds.includes(o.id) ? { ...o, shipmentId: shipment.id } : o
-          )
+          prev.map((o) => {
+            const matchedId = outboundToShipmentId.get(o.id);
+            return matchedId ? { ...o, shipmentId: matchedId } : o;
+          })
         );
       }
+
       if (userProfile && userProfile.isActive && userProfile.role !== 'PENDING') {
-        void createCloudCourierShipment(userProfile, shipment).catch((err) => {
-          console.error('Cloud create shipment error:', err);
-        });
+        void (async () => {
+          try {
+            for (const ch of chunks) {
+              await createCloudCourierShipment(userProfile, ch);
+            }
+            setCloudSyncError(null);
+          } catch (err) {
+            console.error('Cloud create shipment error:', err);
+            const detail = err instanceof Error ? err.message : 'Gagal terhubung ke database.';
+            setCloudSyncError(
+              `Data pengiriman ${shipment.resi} belum tersimpan lengkap ke cloud (${detail}).`
+            );
+          }
+        })();
       }
     },
     [userProfile]
@@ -4376,31 +4475,65 @@ export default function App() {
             orgScope: 'kartustok-internal',
             createdByUid: userProfile.uid,
           };
-          const createdCloud = await dispatchEventToBoothTransfer(userProfile, {
-            idOverride: transferId,
-            docNumberOverride: docNumber,
-            eventLocation,
-            targetBooth: cloudBoothLoc,
-            items: cleanLines.map((l) => ({
-              itemId: l.itemId,
-              barcode: l.barcode,
-              plu: l.plu,
-              namaBarang: l.namaBarang,
-              qtySent: l.qtySent,
-              eventAvailableBeforeSend: l.available,
-              note: l.note,
-            })),
-            senderName,
-            transferDate,
-            courierName: payload.courierName?.trim(),
-            notes: payload.notes.trim(),
-            deliveryMode: payload.deliveryMode,
-            linkedShipmentId: shipmentId,
-            linkedShipmentResi: shipmentResi,
-          });
-          setLocalEventBoothTransfers((prev) =>
-            prev.map((t) => (t.id === transferId ? createdCloud : t))
-          );
+          const mappedItems = cleanLines.map((l) => ({
+            itemId: l.itemId,
+            barcode: l.barcode,
+            plu: l.plu,
+            namaBarang: l.namaBarang,
+            qtySent: l.qtySent,
+            eventAvailableBeforeSend: l.available,
+            note: l.note,
+          }));
+          const EVENT_TRANSFER_CHUNK = 100;
+          if (mappedItems.length <= EVENT_TRANSFER_CHUNK) {
+            const createdCloud = await dispatchEventToBoothTransfer(userProfile, {
+              idOverride: transferId,
+              docNumberOverride: docNumber,
+              eventLocation,
+              targetBooth: cloudBoothLoc,
+              items: mappedItems,
+              senderName,
+              transferDate,
+              courierName: payload.courierName?.trim(),
+              notes: payload.notes.trim(),
+              deliveryMode: payload.deliveryMode,
+              linkedShipmentId: shipmentId,
+              linkedShipmentResi: shipmentResi,
+            });
+            setLocalEventBoothTransfers((prev) =>
+              prev.map((t) => (t.id === transferId ? createdCloud : t))
+            );
+          } else {
+            const createdDocs: TransferDocument[] = [];
+            const chunkTotal = Math.ceil(mappedItems.length / EVENT_TRANSFER_CHUNK);
+            for (let i = 0; i < chunkTotal; i++) {
+              const part = mappedItems.slice(
+                i * EVENT_TRANSFER_CHUNK,
+                (i + 1) * EVENT_TRANSFER_CHUNK
+              );
+              const partDoc = await dispatchEventToBoothTransfer(userProfile, {
+                idOverride: i === 0 ? transferId : `${transferId}-p${i + 1}`,
+                docNumberOverride: i === 0 ? docNumber : `${docNumber}-P${i + 1}`,
+                eventLocation,
+                targetBooth: cloudBoothLoc,
+                items: part,
+                senderName,
+                transferDate,
+                courierName: payload.courierName?.trim(),
+                notes: `${payload.notes.trim()}${
+                  payload.notes.trim() ? ' ' : ''
+                }(Bagian ${i + 1}/${chunkTotal})`,
+                deliveryMode: payload.deliveryMode,
+                linkedShipmentId: shipmentId,
+                linkedShipmentResi: shipmentResi,
+              });
+              createdDocs.push(partDoc);
+            }
+            setLocalEventBoothTransfers((prev) => [
+              ...createdDocs,
+              ...prev.filter((t) => t.id !== transferId),
+            ]);
+          }
         }
       }
     },
@@ -5855,6 +5988,21 @@ export default function App() {
                   type="button"
                   onClick={() => setWhitewashSyncNotice(null)}
                   className="shrink-0 font-semibold text-blue-700 hover:text-blue-900"
+                >
+                  Tutup
+                </button>
+              </div>
+            )}
+            {cloudSyncError && (
+              <div className="mb-4 flex items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-900">
+                <div className="flex items-center gap-2">
+                  <AlertTriangle className="w-4 h-4 shrink-0 text-red-600" />
+                  <span>{cloudSyncError}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setCloudSyncError(null)}
+                  className="shrink-0 font-semibold text-red-700 hover:text-red-900"
                 >
                   Tutup
                 </button>

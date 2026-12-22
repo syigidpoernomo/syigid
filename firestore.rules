@@ -319,7 +319,7 @@ service cloud.firestore {
     function isValidTransferItems(items) {
       return items is list &&
         items.size() >= 1 &&
-        items.size() <= 50 &&
+        items.size() <= 200 &&
         items[0] is map &&
         items[0].productId is string &&
         items[0].productId.size() >= 1 &&
@@ -504,7 +504,7 @@ service cloud.firestore {
         data.eventReceipt.receivedAt is string && data.eventReceipt.receivedAt.size() >= 8 && data.eventReceipt.receivedAt.size() <= 40 &&
         (!('notes' in data.eventReceipt) || data.eventReceipt.notes == null || (data.eventReceipt.notes is string && data.eventReceipt.notes.size() <= 400)) &&
         (!('hasDiscrepancy' in data.eventReceipt) || data.eventReceipt.hasDiscrepancy == null || data.eventReceipt.hasDiscrepancy is bool) &&
-        data.eventReceipt.items is list && data.eventReceipt.items.size() <= 50 &&
+        data.eventReceipt.items is list && data.eventReceipt.items.size() <= 500 &&
         (data.eventReceipt.items.size() == 0 || (
           data.eventReceipt.items[0] is map &&
           data.eventReceipt.items[0].itemId is string && data.eventReceipt.items[0].itemId.size() <= 128 &&
@@ -543,9 +543,9 @@ service cloud.firestore {
         (!('targetBoothName' in data) || data.targetBoothName == null || (data.targetBoothName is string && data.targetBoothName.size() <= 120)) &&
         (!('sourceStorage' in data) || data.sourceStorage == null || (data.sourceStorage is string && data.sourceStorage in ['STORAGE_TOKO', 'STORAGE_EVENT'])) &&
         (!('linkedEventTransferId' in data) || data.linkedEventTransferId == null || (data.linkedEventTransferId is string && data.linkedEventTransferId.size() <= 128)) &&
-        data.outboundIds is list && data.outboundIds.size() <= 50 &&
+        data.outboundIds is list && data.outboundIds.size() <= 500 &&
         (data.outboundIds.size() == 0 || (data.outboundIds[0] is string && data.outboundIds[0].size() <= 128)) &&
-        data.itemsSummary is list && data.itemsSummary.size() <= 50 &&
+        data.itemsSummary is list && data.itemsSummary.size() <= 500 &&
         (data.itemsSummary.size() == 0 || (
           data.itemsSummary[0] is map &&
           data.itemsSummary[0].itemId is string && data.itemsSummary[0].itemId.size() <= 128 &&
