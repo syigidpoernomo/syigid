@@ -1162,7 +1162,7 @@
     },
     "/publicConfig/{configId}": {
       "schema": { "$ref": "#/entities/PublicLobbyConfig" },
-      "description": "Public zero-PII Lobby appearance readable on all devices before login; writable strictly by bootstrapped owner."
+      "description": "Public zero-PII Lobby appearance readable on all devices before login; writable strictly by Admin/Super Admin/Owner."
     }
   }
 }
