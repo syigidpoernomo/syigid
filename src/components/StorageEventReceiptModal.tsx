@@ -8,9 +8,11 @@ import {
   AlertTriangle,
   Plus,
   Trash2,
+  ScanBarcode,
 } from 'lucide-react';
 import type { CourierShipment, ShipmentReceiptLine } from '../types/stock';
 import { InputReviewModal, type ReviewPayload } from './InputReviewModal';
+import { BarcodeScannerModal } from './BarcodeScannerModal';
 
 export interface CatalogSkuOption {
   id: string;
@@ -48,6 +50,8 @@ export const StorageEventReceiptModal: React.FC<StorageEventReceiptModalProps> =
   const [pickQtyInput, setPickQtyInput] = useState<string>('1');
   const [qtyDrafts, setQtyDrafts] = useState<string[]>([]);
   const [reviewPayload, setReviewPayload] = useState<ReviewPayload | null>(null);
+  const [scannerOpen, setScannerOpen] = useState(false);
+  const [scanMsg, setScanMsg] = useState<string | null>(null);
 
   const catalogById = useMemo(() => {
     const map = new Map<string, CatalogSkuOption>();
@@ -97,6 +101,48 @@ export const StorageEventReceiptModal: React.FC<StorageEventReceiptModalProps> =
   const totalSent = lines.reduce((sum, l) => sum + l.qtySent, 0);
   const totalReceived = lines.reduce((sum, l) => sum + l.qtyReceived, 0);
   const hasDiscrepancy = lines.some((l) => l.qtyReceived !== l.qtySent);
+
+  const handleBarcodeScanned = (rawCode: string) => {
+    const code = rawCode.trim().toLowerCase();
+    if (!code) return;
+    const existingIdx = lines.findIndex(
+      (l) =>
+        (l.barcode || '').trim().toLowerCase() === code ||
+        (l.plu || '').trim().toLowerCase() === code
+    );
+    if (existingIdx >= 0) {
+      const nextVal = lines[existingIdx].qtyReceived + 1;
+      setLines((prev) =>
+        prev.map((l, idx) => (idx === existingIdx ? { ...l, qtyReceived: nextVal } : l))
+      );
+      setQtyDrafts((prev) => prev.map((v, idx) => (idx === existingIdx ? String(nextVal) : v)));
+      setScanMsg(`+1 pcs diterima: ${lines[existingIdx].namaBarang} (kini ${nextVal} pcs)`);
+      window.setTimeout(() => setScanMsg(null), 3000);
+      return;
+    }
+    const matchedCatalog = catalogItems.find(
+      (c) =>
+        (c.barcode || '').trim().toLowerCase() === code ||
+        (c.plu || '').trim().toLowerCase() === code
+    );
+    if (!matchedCatalog) {
+      setScanMsg(`Barcode "${rawCode}" tidak ditemukan di katalog.`);
+      window.setTimeout(() => setScanMsg(null), 3500);
+      return;
+    }
+    const newLine: ShipmentReceiptLine = {
+      itemId: matchedCatalog.id,
+      barcode: matchedCatalog.barcode || '',
+      plu: matchedCatalog.plu || '',
+      namaBarang: matchedCatalog.namaBarang,
+      qtySent: 0,
+      qtyReceived: 1,
+    };
+    setLines((prev) => [...prev, newLine]);
+    setQtyDrafts((prev) => [...prev, '1']);
+    setScanMsg(`Ditambahkan +1 pcs: ${matchedCatalog.namaBarang}`);
+    window.setTimeout(() => setScanMsg(null), 3000);
+  };
 
   const handleQtyChange = (idx: number, raw: string) => {
     const cleaned = raw.replace(/[^\d]/g, '');
@@ -288,15 +334,30 @@ export const StorageEventReceiptModal: React.FC<StorageEventReceiptModalProps> =
 
           {/* Item Receipt Table */}
           <div className="border border-slate-200 rounded-xl overflow-hidden">
-            <div className="px-3.5 py-2.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between text-xs">
+            <div className="px-3.5 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs">
               <span className="font-semibold text-slate-800">
                 Rincian Barang Masuk ke Storage Event
               </span>
-              <span className="font-mono tabular-nums text-slate-600">
-                Total Diterima: <strong className="text-emerald-700">{totalReceived} pcs</strong>
-                {totalSent > 0 ? ` / ${totalSent} dikirim` : ''}
-              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setScannerOpen(true)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-emerald-900 bg-white border border-emerald-300 rounded-md hover:bg-emerald-50"
+                >
+                  <ScanBarcode className="w-3.5 h-3.5" />
+                  Scan Barcode
+                </button>
+                <span className="font-mono tabular-nums text-slate-600">
+                  Total Diterima: <strong className="text-emerald-700">{totalReceived} pcs</strong>
+                  {totalSent > 0 ? ` / ${totalSent} dikirim` : ''}
+                </span>
+              </div>
             </div>
+            {scanMsg && (
+              <div className="px-3.5 py-1.5 bg-emerald-50 border-b border-emerald-200 text-[11px] font-medium text-emerald-900">
+                {scanMsg}
+              </div>
+            )}
 
             {lines.length === 0 ? (
               <div className="p-4 text-xs text-slate-500 text-center">
@@ -448,6 +509,14 @@ export const StorageEventReceiptModal: React.FC<StorageEventReceiptModalProps> =
         </form>
       </div>
       <InputReviewModal review={reviewPayload} onClose={() => setReviewPayload(null)} />
+      <BarcodeScannerModal
+        open={scannerOpen}
+        title="Scan Verifikasi Barang Masuk"
+        subtitle="Setiap scan menambah +1 pcs qty diterima."
+        continuous
+        onScan={handleBarcodeScanned}
+        onClose={() => setScannerOpen(false)}
+      />
     </div>
   );
 };

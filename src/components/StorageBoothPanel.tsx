@@ -55,6 +55,7 @@ import {
 import type { CatalogSkuOption } from './StorageEventReceiptModal';
 import { computeBoothStockRows, type BoothSkuRow } from '../utils/boothStock';
 import { InputReviewModal, type ReviewPayload } from './InputReviewModal';
+import { exportBoothRecapExcel, type RecapRange } from '../utils/opsExport';
 
 interface StorageBoothPanelProps {
   items: StockItem[];
@@ -1233,6 +1234,8 @@ export const StorageBoothPanel: React.FC<StorageBoothPanelProps> = ({
   };
 
   // Export Booth Excel
+  const [boothRecapRange, setBoothRecapRange] = useState<RecapRange>('DAILY');
+
   const handleExportBoothExcel = () => {
     const scopeLabel = selectedBoothObj ? selectedBoothObj.name : 'SEMUA BOOTH';
     const rows: Array<Array<string | number>> = [
@@ -2757,6 +2760,33 @@ export const StorageBoothPanel: React.FC<StorageBoothPanelProps> = ({
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
+                <div className="inline-flex items-center gap-1">
+                  <select
+                    value={boothRecapRange}
+                    onChange={(e) => setBoothRecapRange(e.target.value as RecapRange)}
+                    className="px-2 py-1.5 text-[11px] font-medium text-slate-700 bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-blue-600"
+                    title="Rentang waktu rekap Excel per booth"
+                  >
+                    <option value="DAILY">Hari Ini</option>
+                    <option value="WEEKLY">7 Hari</option>
+                    <option value="ALL">Semua</option>
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      exportBoothRecapExcel({
+                        booths,
+                        boothReceipts: receipts,
+                        salesRecords,
+                        range: boothRecapRange,
+                      })
+                    }
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-300 rounded-lg hover:bg-emerald-100 whitespace-nowrap shrink-0"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    Rekap Booth
+                  </button>
+                </div>
                 <button
                   type="button"
                   onClick={handleExportBoothExcel}

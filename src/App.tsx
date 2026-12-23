@@ -29,6 +29,8 @@ import {
   Eraser,
   BookmarkCheck,
   AlertTriangle,
+  Palette,
+  History,
 } from 'lucide-react';
 import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
 import { auth, googleProvider } from './firebase';
@@ -77,7 +79,21 @@ import { StorageEventPanel } from './components/StorageEventPanel';
 import { StorageBoothPanel } from './components/StorageBoothPanel';
 import { JastiperKeepPanel } from './components/JastiperKeepPanel';
 import { LobbyScreen } from './components/LobbyScreen';
+import { ActivityLogPanel } from './components/ActivityLogPanel';
+import {
+  appendLocalActivityLog,
+  clearLocalActivityLogs,
+  loadLocalActivityLogs,
+  type LocalActivityEntry,
+} from './utils/activityLog';
+import { AppearancePanel } from './components/AppearancePanel';
 import { isLobbyOwnerEmail } from './services/lobbyConfigService';
+import {
+  applyAppearanceToDocument,
+  loadCachedAppearanceConfig,
+  subscribePublicAppearanceConfig,
+  type AppAppearanceConfig,
+} from './services/themeConfigService';
 import {
   EventWhitewashPanel,
   type EventWhitewashOptions,
@@ -94,6 +110,7 @@ import {
   mergeRoleConfigs,
   normalizeBrandKeywords,
   resolveBoothAllowedItemIds,
+  type AuditLogEntry,
   type BoothSkuConfigMap,
   type MasterProduct,
   type CloudWhitewashMeta,
@@ -137,7 +154,9 @@ import {
   syncLocalBoothsToCloud,
   toSafeId,
   updateCloudCourierShipmentKm,
+  updateCloudCourierShipmentPodPhoto,
   updateCloudCourierShipmentProgress,
+  subscribeRecentAuditLogs,
   updateLocationDetails,
   upsertBoothLocation,
   whitewashCloudEventData,
@@ -176,6 +195,8 @@ type TabKey =
   | 'outbound'
   | 'transporter'
   | 'whitewash-event'
+  | 'activity-log'
+  | 'appearance'
   | 'role-mode';
 
 const DEFAULT_NAV_ORDER: TabKey[] = [
@@ -191,6 +212,8 @@ const DEFAULT_NAV_ORDER: TabKey[] = [
   'outbound',
   'transporter',
   'whitewash-event',
+  'activity-log',
+  'appearance',
   'role-mode',
 ];
 
@@ -443,9 +466,50 @@ export default function App() {
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [allowLocalWithoutLogin, setAllowLocalWithoutLogin] = useState(false);
   const [showLobbyEditor, setShowLobbyEditor] = useState(false);
+  const [appearanceConfig, setAppearanceConfig] = useState<AppAppearanceConfig>(() =>
+    loadCachedAppearanceConfig()
+  );
+  const [localActivityLogs, setLocalActivityLogs] = useState<LocalActivityEntry[]>(() =>
+    loadLocalActivityLogs()
+  );
+  const [cloudAuditLogs, setCloudAuditLogs] = useState<AuditLogEntry[]>([]);
+  const [cloudAuditError, setCloudAuditError] = useState<string | null>(null);
+
+  useEffect(() => {
+    applyAppearanceToDocument(appearanceConfig);
+  }, [appearanceConfig]);
+
+  useEffect(() => {
+    const unsub = subscribePublicAppearanceConfig(
+      (remote) => {
+        if (remote) setAppearanceConfig(remote);
+      },
+      () => {
+        // Keep local cache if offline or before rules deploy
+      }
+    );
+    return () => unsub();
+  }, []);
   const [signingIn, setSigningIn] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
+
+  useEffect(() => {
+    if (activeTab !== 'activity-log') return;
+    const isAdminViewer =
+      isLobbyOwnerEmail(firebaseUser?.email) || userProfile?.role === 'SUPER_ADMIN';
+    if (!firebaseUser || !userProfile || !userProfile.isActive || !isAdminViewer) {
+      setCloudAuditLogs([]);
+      setCloudAuditError(null);
+      return;
+    }
+    setCloudAuditError(null);
+    const unsub = subscribeRecentAuditLogs(userProfile, {
+      onLogs: (logs) => setCloudAuditLogs(logs),
+      onError: (err) => setCloudAuditError(err.message || 'Gagal memuat Cloud Audit.'),
+    });
+    return () => unsub();
+  }, [activeTab, firebaseUser, userProfile]);
   const [previewRole, setPreviewRole] = useState<UserRole | null>(null);
   const [previewBoothId, setPreviewBoothId] = useState<string | null>(null);
   const [cloudLocations, setCloudLocations] = useState<WarehouseLocation[]>([]);
@@ -1662,6 +1726,12 @@ export default function App() {
     : activePreviewRole;
 
   const isRealOrLocalAdmin = !userProfile || userProfile.role === 'SUPER_ADMIN';
+  const isVerifiedAdminForAppearance = Boolean(
+    firebaseUser &&
+      (isLobbyOwnerEmail(firebaseUser.email) ||
+        (userProfile?.isActive === true && userProfile?.role === 'SUPER_ADMIN')) &&
+      (!activePreviewRole || activePreviewRole === 'SUPER_ADMIN')
+  );
   const canAccessRoleMode = Boolean(
     isRealOrLocalAdmin && (!activePreviewRole || activePreviewRole === 'SUPER_ADMIN')
   );
@@ -1739,6 +1809,15 @@ export default function App() {
         if (!activeRolePerms) return isRealOrLocalAdmin;
         return Boolean(activeRolePerms.whitewashEvent);
       }
+      if (key === 'activity-log') {
+        return (
+          (isLobbyOwnerEmail(firebaseUser?.email) || isRealOrLocalAdmin) &&
+          (!activePreviewRole || activePreviewRole === 'SUPER_ADMIN')
+        );
+      }
+      if (key === 'appearance') {
+        return isVerifiedAdminForAppearance;
+      }
       if (!activeRolePerms) return true;
       switch (key) {
         case 'sheet':
@@ -1769,17 +1848,24 @@ export default function App() {
     },
     [
       canAccessRoleMode,
+      canManageEventSettings,
+      firebaseUser?.email,
       isPendingRole,
       featureSettings.enableTransporterMenu,
       featureSettings.enableFinalStockMenu,
       effectiveRole,
+      activePreviewRole,
       isRealOrLocalAdmin,
+      isVerifiedAdminForAppearance,
       activeRolePerms,
     ]
   );
 
   // Auto-focus Pending or guard current activeTab based on role permissions & feature settings
   useEffect(() => {
+    if (!isVerifiedAdminForAppearance && showLobbyEditor) {
+      setShowLobbyEditor(false);
+    }
     if (isPendingRole) {
       if (activeTab !== 'role-mode') setActiveTab('role-mode');
       return;
@@ -1788,7 +1874,15 @@ export default function App() {
       const firstAllowed = navOrder.find((k) => k !== 'role-mode' && isTabAllowedByRole(k));
       setActiveTab(firstAllowed || (canAccessRoleMode ? 'role-mode' : 'sheet'));
     }
-  }, [isPendingRole, activeTab, isTabAllowedByRole, navOrder, canAccessRoleMode]);
+  }, [
+    isPendingRole,
+    activeTab,
+    isTabAllowedByRole,
+    navOrder,
+    canAccessRoleMode,
+    isVerifiedAdminForAppearance,
+    showLobbyEditor,
+  ]);
 
   useEffect(() => {
     if (!navSavedNotice) return;
@@ -2464,6 +2558,7 @@ export default function App() {
         refNo: string;
       }> = [];
 
+      const batchRefNo = `OUT-${dateCode}-${batchSuffix}`;
       payload.items.forEach((line, idx) => {
         const target = items.find((i) => i.id === line.itemId);
         const cleanQty = Math.max(0, Math.round(Number(line.qty) || 0));
@@ -2473,7 +2568,7 @@ export default function App() {
           computedBefore: computedItems.find((i) => i.id === line.itemId),
           qty: cleanQty,
           recordId: `out-${nowTs}-${idx}`,
-          refNo: `OUT-${dateCode}-${batchSuffix}-${String(idx + 1).padStart(2, '0')}`,
+          refNo: batchRefNo,
         });
       });
 
@@ -2840,6 +2935,18 @@ export default function App() {
         };
       }
       setShipments((prev) => prev.map((s) => (s.id === id ? sanitized : s)));
+      if (options?.allowManualOverride) {
+        setLocalActivityLogs(
+          appendLocalActivityLog({
+            category: 'STATUS_PIN',
+            title: `Status diubah manual (PIN): ${current.status} → ${sanitized.status}`,
+            detail: sanitized.logs?.[0]?.message || sanitized.destination.name,
+            actorName: userProfile?.displayName || sanitized.courierName || 'Petugas',
+            actorRole: userProfile?.role || effectiveRole || 'TRANSPORTER',
+            refNo: sanitized.resi,
+          })
+        );
+      }
       if (userProfile && userProfile.isActive && userProfile.role !== 'PENDING') {
         void updateCloudCourierShipmentProgress(sanitized).catch((err) => {
           console.error('Cloud advance shipment error:', err);
@@ -2851,7 +2958,7 @@ export default function App() {
         });
       }
     },
-    [userProfile]
+    [userProfile, effectiveRole]
   );
 
   const handleConfirmShipmentEventReceipt = useCallback(
@@ -2892,6 +2999,16 @@ export default function App() {
       };
 
       const nextLogs = [receiptLog, ...(shipment.logs || [])];
+      setLocalActivityLogs(
+        appendLocalActivityLog({
+          category: 'RECEIPT',
+          title: `Penerimaan Event dikonfirmasi (${totalReceivedQty} pcs)`,
+          detail: `${shipment.destination.name}${hasDiscrepancy ? ' · Ada selisih qty fisik' : ''}`,
+          actorName: receipt.receivedByName,
+          actorRole: receipt.receivedByRole,
+          refNo: shipment.resi,
+        })
+      );
       const completedShipment: CourierShipment = {
         ...shipment,
         status: 'SELESAI',
@@ -5225,6 +5342,16 @@ export default function App() {
       label: 'Pemutihan Event',
       icon: Eraser,
     },
+    'activity-log': {
+      key: 'activity-log',
+      label: 'Log Aktivitas',
+      icon: History,
+    },
+    appearance: {
+      key: 'appearance',
+      label: 'Tampilan & Lobby',
+      icon: Palette,
+    },
     'role-mode': {
       key: 'role-mode',
       label: 'Role Mode',
@@ -5254,6 +5381,8 @@ export default function App() {
     outbound: 'Barang Keluar (OUT)',
     transporter: 'Pengiriman',
     'whitewash-event': 'Pemutihan Event',
+    'activity-log': 'Log Aktivitas',
+    appearance: 'Tampilan & Lobby',
     'role-mode': 'Role Mode',
   };
 
@@ -5304,19 +5433,6 @@ export default function App() {
             </button>
             {authError && <div className="text-[10px] text-red-600 px-1">{authError}</div>}
           </div>
-        )}
-        {isLobbyOwnerEmail(firebaseUser?.email) && (
-          <button
-            type="button"
-            onClick={() => {
-              onActionDone?.();
-              setShowLobbyEditor(true);
-            }}
-            className="w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-100 transition-colors"
-          >
-            <Eye className="w-3.5 h-3.5 text-slate-500" />
-            Edit Tampilan Lobby
-          </button>
         )}
       </div>
 
@@ -5528,7 +5644,7 @@ export default function App() {
           className="text-xl font-bold tracking-tight text-slate-900"
           style={{ fontFamily: "'Plus Jakarta Sans', sans-serif" }}
         >
-          EventApp
+          {appearanceConfig.brandTitle || 'EventApp'}
         </div>
         <div className="w-5 h-5 border-2 border-slate-300 border-t-slate-900 rounded-full animate-spin" />
         <p className="text-xs text-slate-500">Menyiapkan ruang kerja...</p>
@@ -5536,9 +5652,11 @@ export default function App() {
     );
   }
 
-  const canEditLobby = isLobbyOwnerEmail(firebaseUser?.email);
-
-  if ((!firebaseUser && !allowLocalWithoutLogin) || isPendingRole || (showLobbyEditor && canEditLobby)) {
+  if (
+    (!firebaseUser && !allowLocalWithoutLogin) ||
+    isPendingRole ||
+    (showLobbyEditor && isVerifiedAdminForAppearance)
+  ) {
     return (
       <>
         {mapsQuotaExceeded && (
@@ -5564,7 +5682,7 @@ export default function App() {
           userProfile={userProfile}
           authError={authError}
           eventName={dateConfig.eventName}
-          canEditLobby={canEditLobby}
+          canEditLobby={isVerifiedAdminForAppearance}
           ownerUid={firebaseUser?.uid}
           ownerEmail={firebaseUser?.email}
           onSignIn={() => void handleGoogleSignIn()}
@@ -5572,15 +5690,19 @@ export default function App() {
           onContinueLocal={
             !firebaseUser && !showLobbyEditor ? () => setAllowLocalWithoutLogin(true) : undefined
           }
-          startInEditMode={showLobbyEditor && canEditLobby}
-          onBackToApp={showLobbyEditor && canEditLobby ? () => setShowLobbyEditor(false) : undefined}
+          startInEditMode={showLobbyEditor && isVerifiedAdminForAppearance}
+          onBackToApp={
+            showLobbyEditor && isVerifiedAdminForAppearance
+              ? () => setShowLobbyEditor(false)
+              : undefined
+          }
         />
       </>
     );
   }
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col overflow-x-clip">
+    <div className="app-shell-root min-h-screen bg-slate-50 text-slate-900 flex flex-col overflow-x-clip">
       {/* Required Google Maps Platform Demo Key Quota Warning Banner */}
       {mapsQuotaExceeded && (
         <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm">
@@ -5602,10 +5724,22 @@ export default function App() {
       <div className="flex-1 flex min-w-0">
         {/* Desktop Sidebar Navigation (256px) */}
         <aside className="hidden lg:flex lg:flex-col w-64 shrink-0 bg-white border-r border-slate-200">
-          <div className="h-16 px-6 flex items-center border-b border-slate-200">
-            <span className="text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap">
-              EventApp
-            </span>
+          <div className="h-16 px-6 flex items-center gap-2.5 border-b border-slate-200">
+            {appearanceConfig.brandBadgeText && (
+              <span className="w-8 h-8 rounded-lg app-accent-active flex items-center justify-center text-xs font-bold shrink-0">
+                {appearanceConfig.brandBadgeText}
+              </span>
+            )}
+            <div className="min-w-0 flex flex-col justify-center">
+              <span className="text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap leading-tight truncate">
+                {appearanceConfig.brandTitle || 'EventApp'}
+              </span>
+              {appearanceConfig.brandSubtitle && (
+                <span className="text-[10px] text-slate-500 truncate leading-tight">
+                  {appearanceConfig.brandSubtitle}
+                </span>
+              )}
+            </div>
           </div>
 
           <nav className="flex-1 px-3 py-3 space-y-1 overflow-y-auto">
@@ -5702,7 +5836,7 @@ export default function App() {
                     draggingTab === item.key ? 'opacity-50' : ''
                   } ${
                     active
-                      ? 'bg-slate-900 text-white'
+                      ? 'app-accent-active text-white'
                       : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
                   }`}
                 >
@@ -5788,8 +5922,8 @@ export default function App() {
             />
             <div className="relative w-72 max-w-[85vw] bg-white h-full flex flex-col border-r border-slate-200 z-10">
               <div className="h-16 px-5 flex items-center justify-between border-b border-slate-200">
-                <span className="text-lg font-bold tracking-tight text-slate-900">
-                  EventApp
+                <span className="text-lg font-bold tracking-tight text-slate-900 truncate">
+                  {appearanceConfig.brandTitle || 'EventApp'}
                 </span>
                 <button
                   type="button"
@@ -5870,7 +6004,7 @@ export default function App() {
                       key={item.key}
                       className={`flex items-center gap-1 rounded-lg transition-colors ${
                         active
-                          ? 'bg-slate-900 text-white'
+                          ? 'app-accent-active text-white'
                           : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
                       }`}
                     >
@@ -6137,7 +6271,7 @@ export default function App() {
                   </button>
                 </div>
               )}
-            {activeTab === 'sheet' && (
+            {activeTab === 'sheet' && isTabAllowedByRole('sheet') && (
               <StockCardTable
                 items={items}
                 computedItems={computedItems}
@@ -6163,7 +6297,7 @@ export default function App() {
               />
             )}
 
-            {activeTab === 'storage-toko' && (
+            {activeTab === 'storage-toko' && isTabAllowedByRole('storage-toko') && (
               <StorageTokoPanel
                 items={items}
                 computedItems={computedItems}
@@ -6179,7 +6313,7 @@ export default function App() {
               />
             )}
 
-            {activeTab === 'storage-event' && (
+            {activeTab === 'storage-event' && isTabAllowedByRole('storage-event') && (
               <StorageEventPanel
                 items={items}
                 cloudProducts={cloudProducts}
@@ -6226,7 +6360,7 @@ export default function App() {
               />
             )}
 
-            {activeTab === 'storage-booth' && (
+            {activeTab === 'storage-booth' && isTabAllowedByRole('storage-booth') && (
               <StorageBoothPanel
                 items={items}
                 computedItems={computedItems}
@@ -6342,7 +6476,7 @@ export default function App() {
               />
             )}
 
-            {activeTab === 'file-input' && (
+            {activeTab === 'file-input' && isTabAllowedByRole('file-input') && (
               <CsvExcelInputPanel
                 items={items}
                 computedItems={computedItems}
@@ -6355,7 +6489,7 @@ export default function App() {
               />
             )}
 
-            {activeTab === 'daily-stock' && (
+            {activeTab === 'daily-stock' && isTabAllowedByRole('daily-stock') && (
               <DailyStockPanel
                 key="daily-stock"
                 mode="daily"
@@ -6369,21 +6503,23 @@ export default function App() {
               />
             )}
 
-            {activeTab === 'final-stock' && featureSettings.enableFinalStockMenu && (
-              <DailyStockPanel
-                key="final-stock"
-                mode="final"
-                computedItems={computedItems}
-                sessions={finalOpnames}
-                sohEnabled={featureSettings.enableSohAndVariance}
-                onSaveSession={handleSaveFinalOpname}
-                onDeleteSession={handleDeleteFinalOpname}
-                onResyncSession={handleResyncFinalOpname}
-                onNavigateToDashboard={() => setActiveTab('sheet')}
-              />
-            )}
+            {activeTab === 'final-stock' &&
+              featureSettings.enableFinalStockMenu &&
+              isTabAllowedByRole('final-stock') && (
+                <DailyStockPanel
+                  key="final-stock"
+                  mode="final"
+                  computedItems={computedItems}
+                  sessions={finalOpnames}
+                  sohEnabled={featureSettings.enableSohAndVariance}
+                  onSaveSession={handleSaveFinalOpname}
+                  onDeleteSession={handleDeleteFinalOpname}
+                  onResyncSession={handleResyncFinalOpname}
+                  onNavigateToDashboard={() => setActiveTab('sheet')}
+                />
+              )}
 
-            {activeTab === 'sales' && (
+            {activeTab === 'sales' && isTabAllowedByRole('sales') && (
               <SalesPanel
                 computedItems={computedItems}
                 dateConfig={dateConfig}
@@ -6394,7 +6530,7 @@ export default function App() {
               />
             )}
 
-            {activeTab === 'jastiper-keep' && (
+            {activeTab === 'jastiper-keep' && isTabAllowedByRole('jastiper-keep') && (
               <JastiperKeepPanel
                 computedItems={computedItems}
                 dateConfig={dateConfig}
@@ -6409,7 +6545,7 @@ export default function App() {
               />
             )}
 
-            {activeTab === 'outbound' && (
+            {activeTab === 'outbound' && isTabAllowedByRole('outbound') && (
               <OutboundPanel
                 computedItems={computedItems}
                 dateConfig={dateConfig}
@@ -6456,6 +6592,36 @@ export default function App() {
                   onConfirmEventReceipt={handleConfirmShipmentEventReceipt}
                   onConfirmBoothReceipt={handleConfirmPendingShipmentBooth}
                   onDeleteShipment={handleDeleteShipment}
+                  onSavePodPhoto={async (sh, pod) => {
+                    setShipments((prev) =>
+                      prev.map((item) =>
+                        item.id === sh.id
+                          ? {
+                              ...item,
+                              podPhotoDataUrl: pod.dataUrl || undefined,
+                              podPhotoCaption: pod.dataUrl ? pod.caption : undefined,
+                              podPhotoTakenAt: pod.dataUrl ? pod.takenAt : undefined,
+                              podPhotoTakenBy: pod.dataUrl ? pod.takenBy : undefined,
+                            }
+                          : item
+                      )
+                    );
+                    if (userProfile && userProfile.isActive && userProfile.role !== 'PENDING') {
+                      await updateCloudCourierShipmentPodPhoto(sh.id, pod);
+                    }
+                    setLocalActivityLogs(
+                      appendLocalActivityLog({
+                        category: 'POD_PHOTO',
+                        title: pod.dataUrl
+                          ? `Foto bukti serah terima disimpan (${sh.resi})`
+                          : `Foto bukti serah terima dihapus (${sh.resi})`,
+                        detail: pod.caption || sh.destination.name,
+                        actorName: pod.takenBy || userProfile?.displayName || 'Petugas',
+                        actorRole: userProfile?.role || effectiveRole || 'ADMIN',
+                        refNo: sh.resi,
+                      })
+                    );
+                  }}
                 />
               )}
 
@@ -6632,13 +6798,38 @@ export default function App() {
                 }}
               />
             )}
+            {activeTab === 'activity-log' && isTabAllowedByRole('activity-log') && (
+              <ActivityLogPanel
+                cloudLogs={cloudAuditLogs}
+                localLogs={localActivityLogs}
+                isCloudSignedIn={Boolean(
+                  firebaseUser && userProfile && userProfile.isActive && userProfile.role !== 'PENDING'
+                )}
+                cloudError={cloudAuditError}
+                onClearLocalLogs={() => {
+                  clearLocalActivityLogs();
+                  setLocalActivityLogs([]);
+                }}
+              />
+            )}
+            {activeTab === 'appearance' && isTabAllowedByRole('appearance') && isVerifiedAdminForAppearance && (
+              <AppearancePanel
+                appearance={appearanceConfig}
+                onChangeAppearance={setAppearanceConfig}
+                canEditGlobal={isVerifiedAdminForAppearance}
+                canEditLobby={isVerifiedAdminForAppearance}
+                ownerUid={firebaseUser?.uid}
+                ownerEmail={firebaseUser?.email}
+                onOpenFullLobbyPreview={() => setShowLobbyEditor(true)}
+              />
+            )}
           </main>
 
           {/* Mobile One-Thumb Quick Navigation Bar */}
           {!isPendingRole && (
             <nav
               aria-label="Navigasi cepat mobile"
-              className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur border-t border-slate-200 shadow-[0_-2px_10px_rgba(15,23,42,0.06)] px-1 pt-1 pb-[max(0.25rem,env(safe-area-inset-bottom))]"
+              className="mobile-bottom-nav lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur border-t border-slate-200 shadow-[0_-2px_10px_rgba(15,23,42,0.06)] px-1 pt-1 pb-[max(0.25rem,env(safe-area-inset-bottom))]"
             >
               <div className="grid grid-flow-col auto-cols-fr gap-1 max-w-md mx-auto">
                 {(
@@ -6650,12 +6841,7 @@ export default function App() {
                     { key: 'transporter' as TabKey, label: 'Kurir', icon: Truck },
                     { key: 'outbound' as TabKey, label: 'Keluar', icon: PackageMinus },
                   ]
-                    .filter((item) => {
-                      if (item.key === 'transporter' && !featureSettings.enableTransporterMenu) {
-                        return false;
-                      }
-                      return isTabAllowedByRole(item.key);
-                    })
+                    .filter((item) => isTabAllowedByRole(item.key))
                     .slice(0, 4)
                 ).map((item) => {
                   const Icon = item.icon;
@@ -6667,7 +6853,7 @@ export default function App() {
                       onClick={() => setActiveTab(item.key)}
                       className={`min-h-[48px] flex flex-col items-center justify-center gap-0.5 rounded-lg px-2 py-1 text-[11px] font-medium transition-colors ${
                         active
-                          ? 'bg-slate-900 text-white'
+                          ? 'app-accent-active text-white'
                           : 'text-slate-600 hover:bg-slate-100 active:bg-slate-200'
                       }`}
                     >

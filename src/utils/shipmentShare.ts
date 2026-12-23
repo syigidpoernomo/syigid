@@ -8,7 +8,8 @@ const STATUS_LABEL_MAP: Record<ShipmentStatus, string> = {
 };
 
 const TASK_LABEL_MAP: Record<string, string> = {
-  KIRIM_BARANG: 'Kirim Barang',
+  KIRIM_BARANG: 'Kirim Stok (Surat Jalan)',
+  KIRIM_NON_STOK: 'Kirim Non-Stok / Lainnya',
   AMBIL_BARANG: 'Ambil Barang',
   ANTAR_ORANG: 'Antar Orang',
 };

@@ -1,3 +1,4 @@
+import type { CSSProperties } from 'react';
 import { doc, onSnapshot, serverTimestamp, setDoc, type DocumentData, type Unsubscribe } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import { ORG_SCOPE } from './fullCloudSync';
@@ -33,6 +34,16 @@ export type LobbyFontId =
   | 'jetbrains-mono';
 
 export type LobbyImageFit = 'cover' | 'contain';
+export type LobbyLayoutStyle = 'split-right' | 'split-left' | 'centered' | 'banner-top';
+export type LobbyBgStyle = 'solid' | 'gradient' | 'dots' | 'grid';
+export type LobbyCardStyle = 'solid' | 'elevated' | 'glass' | 'bordered';
+export type LobbyCornerStyle = 'default' | 'rounded' | 'sharp';
+export type LobbyButtonStyle = 'default' | 'pill' | 'sharp';
+
+export interface LobbyHighlightItem {
+  title: string;
+  desc: string;
+}
 
 export interface LobbyConfig {
   brandName: string;
@@ -51,6 +62,15 @@ export interface LobbyConfig {
   mutedTextColor: string;
   headingFont: LobbyFontId;
   bodyFont: LobbyFontId;
+  layoutStyle: LobbyLayoutStyle;
+  bgStyle: LobbyBgStyle;
+  cardStyle: LobbyCardStyle;
+  cornerStyle: LobbyCornerStyle;
+  buttonStyle: LobbyButtonStyle;
+  announcementText: string;
+  continueLocalText: string;
+  showHighlights: boolean;
+  highlights: LobbyHighlightItem[];
   updatedAt?: string;
 }
 
@@ -253,6 +273,131 @@ export const LOBBY_ACCENT_PRESETS: LobbyAccentPreset[] = [
   },
 ];
 
+export const DEFAULT_LOBBY_HIGHLIGHTS: LobbyHighlightItem[] = [
+  {
+    title: 'Storage Toko',
+    desc: 'Stok utama, barang keluar, dan surat jalan.',
+  },
+  {
+    title: 'Event & Booth Terpisah',
+    desc: 'Otomatis memisahkan barang sesuai booth dan brand.',
+  },
+  {
+    title: 'Barcode & Serentak',
+    desc: 'Cari cepat dan konfirmasi banyak dokumen sekaligus.',
+  },
+];
+
+export interface LobbyStyleTemplate {
+  id: string;
+  label: string;
+  description: string;
+  patch: Partial<LobbyConfig>;
+}
+
+export const LOBBY_STYLE_TEMPLATES: LobbyStyleTemplate[] = [
+  {
+    id: 'minimal-korporat',
+    label: 'Minimalis Korporat',
+    description: 'Bersih, tegas, gambar di kanan',
+    patch: {
+      accent: 'slate',
+      accentColor: '#0f172a',
+      pageBgColor: '#f8fafc',
+      cardBgColor: '#ffffff',
+      textColor: '#0f172a',
+      mutedTextColor: '#475569',
+      headingFont: 'plus-jakarta',
+      bodyFont: 'dm-sans',
+      layoutStyle: 'split-right',
+      bgStyle: 'solid',
+      cardStyle: 'solid',
+      cornerStyle: 'default',
+      buttonStyle: 'default',
+    },
+  },
+  {
+    id: 'biru-modern',
+    label: 'Biru Dinamis',
+    description: 'Latar grid halus & tombol bulat',
+    patch: {
+      accent: 'blue',
+      accentColor: '#1d4ed8',
+      pageBgColor: '#eff6ff',
+      cardBgColor: '#ffffff',
+      textColor: '#0f172a',
+      mutedTextColor: '#475569',
+      headingFont: 'space-grotesk',
+      bodyFont: 'inter',
+      layoutStyle: 'split-left',
+      bgStyle: 'grid',
+      cardStyle: 'elevated',
+      cornerStyle: 'rounded',
+      buttonStyle: 'pill',
+    },
+  },
+  {
+    id: 'midnight-dark',
+    label: 'Gelap Elegan',
+    description: 'Mode malam kontras tinggi',
+    patch: {
+      accent: 'indigo',
+      accentColor: '#6366f1',
+      pageBgColor: '#0b1120',
+      cardBgColor: '#111827',
+      textColor: '#f8fafc',
+      mutedTextColor: '#94a3b8',
+      headingFont: 'plus-jakarta',
+      bodyFont: 'dm-sans',
+      layoutStyle: 'centered',
+      bgStyle: 'gradient',
+      cardStyle: 'glass',
+      cornerStyle: 'rounded',
+      buttonStyle: 'pill',
+    },
+  },
+  {
+    id: 'editorial-hangat',
+    label: 'Editorial Hangat',
+    description: 'Serif klasik & nuansa krem',
+    patch: {
+      accent: 'stone',
+      accentColor: '#44403c',
+      pageBgColor: '#f5f5f0',
+      cardBgColor: '#fffdf9',
+      textColor: '#1c1917',
+      mutedTextColor: '#57534e',
+      headingFont: 'playfair',
+      bodyFont: 'lora',
+      layoutStyle: 'banner-top',
+      bgStyle: 'dots',
+      cardStyle: 'bordered',
+      cornerStyle: 'sharp',
+      buttonStyle: 'sharp',
+    },
+  },
+  {
+    id: 'hijau-segar',
+    label: 'Emerald Segar',
+    description: 'Gradasi lembut & ramah',
+    patch: {
+      accent: 'emerald',
+      accentColor: '#047857',
+      pageBgColor: '#ecfdf5',
+      cardBgColor: '#ffffff',
+      textColor: '#064e3b',
+      mutedTextColor: '#475569',
+      headingFont: 'poppins',
+      bodyFont: 'nunito',
+      layoutStyle: 'split-right',
+      bgStyle: 'gradient',
+      cardStyle: 'elevated',
+      cornerStyle: 'rounded',
+      buttonStyle: 'default',
+    },
+  },
+];
+
 export const DEFAULT_LOBBY_CONFIG: LobbyConfig = {
   brandName: 'EventApp',
   eyebrow: 'Ruang Kerja Event',
@@ -271,12 +416,27 @@ export const DEFAULT_LOBBY_CONFIG: LobbyConfig = {
   mutedTextColor: '#475569',
   headingFont: 'plus-jakarta',
   bodyFont: 'dm-sans',
+  layoutStyle: 'split-right',
+  bgStyle: 'solid',
+  cardStyle: 'solid',
+  cornerStyle: 'default',
+  buttonStyle: 'default',
+  announcementText: '',
+  continueLocalText: 'Lanjut tampilan lokal tanpa login',
+  showHighlights: true,
+  highlights: DEFAULT_LOBBY_HIGHLIGHTS.map((item) => ({ ...item })),
 };
 
 const VALID_ACCENTS = new Set<string>(LOBBY_ACCENT_PRESETS.map((p) => p.id));
 const VALID_FONTS = new Set<string>(LOBBY_FONT_OPTIONS.map((f) => f.id));
+const VALID_LAYOUTS = new Set<string>(['split-right', 'split-left', 'centered', 'banner-top']);
+const VALID_BG_STYLES = new Set<string>(['solid', 'gradient', 'dots', 'grid']);
+const VALID_CARD_STYLES = new Set<string>(['solid', 'elevated', 'glass', 'bordered']);
+const VALID_CORNERS = new Set<string>(['default', 'rounded', 'sharp']);
+const VALID_BUTTONS = new Set<string>(['default', 'pill', 'sharp']);
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
-const MAX_HERO_IMAGE_CHARS = 380000; // ~280KB base64 safely inside 1MB Firestore doc limit
+const MAX_HERO_IMAGE_CHARS = 380000;
+const MAX_UPLOADED_IMAGE_CHARS = 220000; // Fast & reliable under Firestore rules & 1MB doc limit
 
 export function isLobbyOwnerEmail(email?: string | null): boolean {
   return String(email || '').trim().toLowerCase() === LOBBY_OWNER_EMAIL;
@@ -284,6 +444,12 @@ export function isLobbyOwnerEmail(email?: string | null): boolean {
 
 export function isValidHexColor(val: unknown): val is string {
   return typeof val === 'string' && HEX_COLOR_RE.test(val.trim());
+}
+
+export function normalizeHexInput(val: string, fallback: string): string {
+  const cleaned = val.trim();
+  const withHash = cleaned.startsWith('#') ? cleaned : `#${cleaned}`;
+  return HEX_COLOR_RE.test(withHash) ? withHash.toLowerCase() : fallback;
 }
 
 export function isSafeHeroImageUrl(val: unknown): val is string {
@@ -313,8 +479,98 @@ export function isDarkColor(hex: string): boolean {
   return luminance < 0.52;
 }
 
+export function formatConfigError(err: unknown, fallback: string): string {
+  const raw = err instanceof Error ? err.message : String(err || '');
+  let detail = raw;
+  if (raw.trim().startsWith('{')) {
+    try {
+      const parsed = JSON.parse(raw) as { error?: string };
+      if (typeof parsed.error === 'string' && parsed.error.trim()) {
+        detail = parsed.error;
+      }
+    } catch {
+      // keep raw
+    }
+  }
+  const lower = detail.toLowerCase();
+  if (lower.includes('permission') || lower.includes('insufficient')) {
+    return 'Izin ditolak. Pastikan Anda login dengan akun Admin / Super Admin aktif (email terverifikasi).';
+  }
+  if (lower.includes('quota')) {
+    return 'Kuota harian database cloud tercapai. Perubahan tetap aktif sementara di perangkat ini.';
+  }
+  if (lower.includes('offline') || lower.includes('network')) {
+    return 'Koneksi internet terputus. Perubahan belum dapat disinkronkan ke cloud.';
+  }
+  if (lower.includes('exceeds') || lower.includes('too large') || lower.includes('size')) {
+    return 'Ukuran data/gambar terlalu besar. Gunakan gambar beresolusi lebih kecil.';
+  }
+  if (!detail || detail.trim().startsWith('{')) return fallback;
+  return detail;
+}
+
+export function getLobbyPageBackgroundStyle(
+  bgStyle: LobbyBgStyle,
+  pageBgColor: string,
+  accentColor: string
+): CSSProperties {
+  const safeBg = isValidHexColor(pageBgColor) ? pageBgColor : DEFAULT_LOBBY_CONFIG.pageBgColor;
+  const safeAccent = isValidHexColor(accentColor) ? accentColor : DEFAULT_LOBBY_CONFIG.accentColor;
+  const dark = isDarkColor(safeBg);
+
+  if (bgStyle === 'gradient') {
+    return {
+      backgroundColor: safeBg,
+      backgroundImage: `radial-gradient(circle at 12% 10%, ${hexToRgba(safeAccent, dark ? 0.28 : 0.14)}, transparent 45%), radial-gradient(circle at 88% 85%, ${hexToRgba(safeAccent, dark ? 0.22 : 0.1)}, transparent 48%)`,
+    };
+  }
+  if (bgStyle === 'dots') {
+    return {
+      backgroundColor: safeBg,
+      backgroundImage: `radial-gradient(${hexToRgba(dark ? '#ffffff' : safeAccent, dark ? 0.14 : 0.16)} 1px, transparent 1px)`,
+      backgroundSize: '20px 20px',
+    };
+  }
+  if (bgStyle === 'grid') {
+    const lineColor = hexToRgba(dark ? '#ffffff' : safeAccent, dark ? 0.08 : 0.07);
+    return {
+      backgroundColor: safeBg,
+      backgroundImage: `linear-gradient(to right, ${lineColor} 1px, transparent 1px), linear-gradient(to bottom, ${lineColor} 1px, transparent 1px)`,
+      backgroundSize: '32px 32px',
+    };
+  }
+  return { backgroundColor: safeBg };
+}
+
+export function getLobbyCornerRadiusPx(corner: LobbyCornerStyle): number {
+  if (corner === 'rounded') return 24;
+  if (corner === 'sharp') return 6;
+  return 16;
+}
+
+export function getLobbyButtonRadiusPx(btn: LobbyButtonStyle): number {
+  if (btn === 'pill') return 9999;
+  if (btn === 'sharp') return 4;
+  return 10;
+}
+
+function sanitizeHighlights(raw: unknown): LobbyHighlightItem[] {
+  if (!Array.isArray(raw) || raw.length === 0) {
+    return DEFAULT_LOBBY_HIGHLIGHTS.map((item) => ({ ...item }));
+  }
+  const cleaned = raw.slice(0, 3).map((entry, idx) => {
+    const fallback = DEFAULT_LOBBY_HIGHLIGHTS[idx] || DEFAULT_LOBBY_HIGHLIGHTS[0];
+    const obj = entry && typeof entry === 'object' ? (entry as Record<string, unknown>) : {};
+    return {
+      title: String(obj.title ?? fallback.title).trim().slice(0, 40) || fallback.title,
+      desc: String(obj.desc ?? fallback.desc).trim().slice(0, 110) || fallback.desc,
+    };
+  });
+  return cleaned;
+}
+
 export function sanitizeLobbyConfig(raw?: Partial<LobbyConfig> | DocumentData | null): LobbyConfig {
-  if (!raw || typeof raw !== 'object') return { ...DEFAULT_LOBBY_CONFIG };
+  if (!raw || typeof raw !== 'object') return { ...DEFAULT_LOBBY_CONFIG, highlights: DEFAULT_LOBBY_HIGHLIGHTS.map((i) => ({ ...i })) };
   const accentRaw = String(raw.accent || '');
   const accent: LobbyAccent = VALID_ACCENTS.has(accentRaw) ? (accentRaw as LobbyAccent) : 'slate';
   const preset = LOBBY_ACCENT_PRESETS.find((p) => p.id === accent) || LOBBY_ACCENT_PRESETS[0];
@@ -332,6 +588,31 @@ export function sanitizeLobbyConfig(raw?: Partial<LobbyConfig> | DocumentData | 
   const heroFit: LobbyImageFit = raw.heroImageFit === 'contain' ? 'contain' : 'cover';
   const heroUrl = isSafeHeroImageUrl(raw.heroImageUrl) ? String(raw.heroImageUrl).trim() : '';
 
+  const layoutRaw = String(raw.layoutStyle || '');
+  const layoutStyle: LobbyLayoutStyle = VALID_LAYOUTS.has(layoutRaw)
+    ? (layoutRaw as LobbyLayoutStyle)
+    : DEFAULT_LOBBY_CONFIG.layoutStyle;
+
+  const bgRaw = String(raw.bgStyle || '');
+  const bgStyle: LobbyBgStyle = VALID_BG_STYLES.has(bgRaw)
+    ? (bgRaw as LobbyBgStyle)
+    : DEFAULT_LOBBY_CONFIG.bgStyle;
+
+  const cardRaw = String(raw.cardStyle || '');
+  const cardStyle: LobbyCardStyle = VALID_CARD_STYLES.has(cardRaw)
+    ? (cardRaw as LobbyCardStyle)
+    : DEFAULT_LOBBY_CONFIG.cardStyle;
+
+  const cornerRaw = String(raw.cornerStyle || '');
+  const cornerStyle: LobbyCornerStyle = VALID_CORNERS.has(cornerRaw)
+    ? (cornerRaw as LobbyCornerStyle)
+    : DEFAULT_LOBBY_CONFIG.cornerStyle;
+
+  const buttonRaw = String(raw.buttonStyle || '');
+  const buttonStyle: LobbyButtonStyle = VALID_BUTTONS.has(buttonRaw)
+    ? (buttonRaw as LobbyButtonStyle)
+    : DEFAULT_LOBBY_CONFIG.buttonStyle;
+
   return {
     brandName: String(raw.brandName ?? DEFAULT_LOBBY_CONFIG.brandName).trim().slice(0, 40) || DEFAULT_LOBBY_CONFIG.brandName,
     eyebrow: String(raw.eyebrow ?? DEFAULT_LOBBY_CONFIG.eyebrow).trim().slice(0, 50) || DEFAULT_LOBBY_CONFIG.eyebrow,
@@ -343,15 +624,28 @@ export function sanitizeLobbyConfig(raw?: Partial<LobbyConfig> | DocumentData | 
     heroImageUrl: heroUrl,
     heroImageFit: heroFit,
     accent,
-    accentColor: isValidHexColor(raw.accentColor) ? String(raw.accentColor).trim() : preset.accentColor,
-    pageBgColor: isValidHexColor(raw.pageBgColor) ? String(raw.pageBgColor).trim() : preset.pageBgColor,
-    cardBgColor: isValidHexColor(raw.cardBgColor) ? String(raw.cardBgColor).trim() : preset.cardBgColor,
-    textColor: isValidHexColor(raw.textColor) ? String(raw.textColor).trim() : preset.textColor,
+    accentColor: isValidHexColor(raw.accentColor) ? String(raw.accentColor).trim().toLowerCase() : preset.accentColor,
+    pageBgColor: isValidHexColor(raw.pageBgColor) ? String(raw.pageBgColor).trim().toLowerCase() : preset.pageBgColor,
+    cardBgColor: isValidHexColor(raw.cardBgColor) ? String(raw.cardBgColor).trim().toLowerCase() : preset.cardBgColor,
+    textColor: isValidHexColor(raw.textColor) ? String(raw.textColor).trim().toLowerCase() : preset.textColor,
     mutedTextColor: isValidHexColor(raw.mutedTextColor)
-      ? String(raw.mutedTextColor).trim()
+      ? String(raw.mutedTextColor).trim().toLowerCase()
       : preset.mutedTextColor,
     headingFont,
     bodyFont,
+    layoutStyle,
+    bgStyle,
+    cardStyle,
+    cornerStyle,
+    buttonStyle,
+    announcementText: String(raw.announcementText ?? '').trim().slice(0, 140),
+    continueLocalText:
+      String(raw.continueLocalText ?? DEFAULT_LOBBY_CONFIG.continueLocalText)
+        .trim()
+        .slice(0, 50) || DEFAULT_LOBBY_CONFIG.continueLocalText,
+    showHighlights:
+      typeof raw.showHighlights === 'boolean' ? raw.showHighlights : DEFAULT_LOBBY_CONFIG.showHighlights,
+    highlights: sanitizeHighlights(raw.highlights),
     updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt.slice(0, 40) : undefined,
   };
 }
@@ -359,10 +653,10 @@ export function sanitizeLobbyConfig(raw?: Partial<LobbyConfig> | DocumentData | 
 export function loadCachedLobbyConfig(): LobbyConfig {
   try {
     const raw = localStorage.getItem(LOBBY_STORAGE_KEY);
-    if (!raw) return { ...DEFAULT_LOBBY_CONFIG };
+    if (!raw) return sanitizeLobbyConfig(DEFAULT_LOBBY_CONFIG);
     return sanitizeLobbyConfig(JSON.parse(raw) as Partial<LobbyConfig>);
   } catch {
-    return { ...DEFAULT_LOBBY_CONFIG };
+    return sanitizeLobbyConfig(DEFAULT_LOBBY_CONFIG);
   }
 }
 
@@ -401,11 +695,11 @@ export function subscribePublicLobbyConfig(
 
 export async function savePublicLobbyConfig(
   ownerUid: string,
-  ownerEmail: string | null | undefined,
+  _ownerEmail: string | null | undefined,
   config: LobbyConfig
 ): Promise<LobbyConfig> {
-  if (!isLobbyOwnerEmail(ownerEmail)) {
-    throw new Error('Hanya pemilik aplikasi yang dapat mengubah tampilan Lobby.');
+  if (!ownerUid) {
+    throw new Error('Silakan login dengan akun Admin / Super Admin untuk menyimpan tampilan Lobby.');
   }
   const clean = sanitizeLobbyConfig(config);
   const nowIso = new Date().toISOString();
@@ -428,6 +722,18 @@ export async function savePublicLobbyConfig(
       mutedTextColor: clean.mutedTextColor,
       headingFont: clean.headingFont,
       bodyFont: clean.bodyFont,
+      layoutStyle: clean.layoutStyle,
+      bgStyle: clean.bgStyle,
+      cardStyle: clean.cardStyle,
+      cornerStyle: clean.cornerStyle,
+      buttonStyle: clean.buttonStyle,
+      announcementText: clean.announcementText,
+      continueLocalText: clean.continueLocalText,
+      showHighlights: clean.showHighlights,
+      highlights: clean.highlights.slice(0, 3).map((item) => ({
+        title: item.title,
+        desc: item.desc,
+      })),
       orgScope: ORG_SCOPE,
       updatedByUid: ownerUid,
       clientUpdatedAt: nowIso,
@@ -443,8 +749,8 @@ export async function savePublicLobbyConfig(
 }
 
 /**
- * Compresses a user-selected image file into a Firestore-safe base64 JPEG/WebP data URL.
- * Targets <= ~220KB so the publicConfig/lobby document stays fast to load on all devices.
+ * Compresses a user-selected image file into a Firestore-safe base64 JPEG data URL.
+ * Targets <= ~165KB binary so publicConfig/lobby stays fast and reliably passes rules on all devices.
  */
 export async function compressLobbyImageFile(file: File): Promise<string> {
   if (!file.type.startsWith('image/')) {
@@ -468,8 +774,8 @@ export async function compressLobbyImageFile(file: File): Promise<string> {
     el.src = dataUrl;
   });
 
-  const maxSides = [1000, 820, 640];
-  const qualities = [0.8, 0.7, 0.58];
+  const maxSides = [960, 760, 600, 480];
+  const qualities = [0.78, 0.68, 0.56, 0.46];
   const canvas = document.createElement('canvas');
   const ctx = canvas.getContext('2d');
   if (!ctx) throw new Error('Browser tidak mendukung pemrosesan gambar.');
@@ -487,7 +793,7 @@ export async function compressLobbyImageFile(file: File): Promise<string> {
 
     for (const q of qualities) {
       const encoded = canvas.toDataURL('image/jpeg', q);
-      if (encoded.length <= MAX_HERO_IMAGE_CHARS) {
+      if (encoded.length <= MAX_UPLOADED_IMAGE_CHARS) {
         return encoded;
       }
     }

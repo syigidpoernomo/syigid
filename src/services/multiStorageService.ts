@@ -2721,6 +2721,7 @@ function mapCourierShipment(data: DocumentData): CourierShipment {
     status: (data.status as ShipmentStatus) || 'DISIAPKAN',
     taskType:
       data.taskType === 'KIRIM_BARANG' ||
+      data.taskType === 'KIRIM_NON_STOK' ||
       data.taskType === 'AMBIL_BARANG' ||
       data.taskType === 'ANTAR_ORANG'
         ? (data.taskType as TransporterTaskType)
@@ -2804,6 +2805,10 @@ function mapCourierShipment(data: DocumentData): CourierShipment {
         }
       : undefined,
     eventStockCredited: Boolean(data.eventStockCredited),
+    podPhotoDataUrl: typeof data.podPhotoDataUrl === 'string' && data.podPhotoDataUrl ? data.podPhotoDataUrl : undefined,
+    podPhotoCaption: typeof data.podPhotoCaption === 'string' && data.podPhotoCaption ? data.podPhotoCaption : undefined,
+    podPhotoTakenAt: typeof data.podPhotoTakenAt === 'string' && data.podPhotoTakenAt ? data.podPhotoTakenAt : undefined,
+    podPhotoTakenBy: typeof data.podPhotoTakenBy === 'string' && data.podPhotoTakenBy ? data.podPhotoTakenBy : undefined,
   };
 }
 
@@ -3178,6 +3183,63 @@ export async function confirmNewDirectOutboundCloudReceipt(
     eventReceipt: undefined,
   });
   await confirmCloudShipmentEventReceipt(profile, shipment, receipt, nextLogs);
+}
+
+export async function updateCloudCourierShipmentPodPhoto(
+  shipmentId: string,
+  pod: {
+    dataUrl: string | null;
+    caption?: string;
+    takenAt?: string;
+    takenBy?: string;
+  }
+): Promise<void> {
+  if (!auth.currentUser) throw new Error('AUTH_REQUIRED');
+  const safeId = toSafeId(shipmentId, 100);
+  const path = `courierShipments/${safeId}`;
+  try {
+    const ref = doc(db, 'courierShipments', safeId);
+    const snap = await getDoc(ref);
+    if (!snap.exists()) return;
+    await updateDoc(ref, {
+      podPhotoDataUrl: pod.dataUrl ? pod.dataUrl : deleteField(),
+      podPhotoCaption: pod.dataUrl && pod.caption ? clampString(pod.caption, 200) : deleteField(),
+      podPhotoTakenAt: pod.dataUrl ? clampString(pod.takenAt || new Date().toISOString(), 64) : deleteField(),
+      podPhotoTakenBy: pod.dataUrl && pod.takenBy ? clampString(pod.takenBy, 120) : deleteField(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export function subscribeRecentAuditLogs(
+  profile: UserProfile,
+  callbacks: {
+    onLogs: (logs: AuditLogEntry[]) => void;
+    onError?: (err: Error) => void;
+  }
+): Unsubscribe {
+  if (!profile.isActive || profile.role !== 'SUPER_ADMIN') {
+    callbacks.onLogs([]);
+    return () => {};
+  }
+  return onSnapshot(
+    query(collection(db, 'auditLogs'), where('orgScope', '==', ORG_SCOPE), limit(150)),
+    (snap) => {
+      const list = snap.docs
+        .map((d) => mapAuditLog(d.data()))
+        .sort((a, b) => (b.timestamp || '').localeCompare(a.timestamp || ''));
+      callbacks.onLogs(list);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, 'auditLogs');
+      } catch (wrapped) {
+        callbacks.onError?.(wrapped as Error);
+      }
+    }
+  );
 }
 
 export async function deleteCloudCourierShipment(shipmentId: string): Promise<void> {

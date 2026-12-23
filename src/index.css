@@ -6,10 +6,19 @@
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
 }
 
+:root {
+  --app-accent: #0f172a;
+  --app-accent-hover: #1e293b;
+  --app-accent-soft: #f1f5f9;
+  --app-font-sans: "DM Sans", ui-sans-serif, system-ui, sans-serif;
+  --app-radius-card: 12px;
+  --app-radius-control: 8px;
+}
+
 @layer base {
   html,
   body {
-    font-family: var(--font-sans);
+    font-family: var(--app-font-sans, var(--font-sans));
     color: #0f172a;
     background-color: #f8fafc;
     overflow-x: clip;
@@ -17,7 +26,7 @@
   }
 
   h1, h2, h3, h4 {
-    font-family: var(--font-display);
+    font-family: var(--app-font-sans, var(--font-display));
   }
 
   input,
@@ -152,4 +161,207 @@
 
 .stock-scroll::-webkit-scrollbar-thumb:hover {
   background: #64748b;
+}
+
+/* Global Appearance Customizations (driven by Tampilan & Lobby menu) */
+html[data-app-font-scale="sm"] {
+  font-size: 14.5px;
+}
+
+html[data-app-font-scale="lg"] {
+  font-size: 17px;
+}
+
+html[data-app-mode="light"][data-app-surface="warm"],
+html[data-app-mode="light"][data-app-surface="warm"] body,
+html[data-app-mode="light"][data-app-surface="warm"] .app-shell-root {
+  background-color: #f6f3ed;
+}
+
+html[data-app-mode="light"][data-app-surface="soft-gray"],
+html[data-app-mode="light"][data-app-surface="soft-gray"] body,
+html[data-app-mode="light"][data-app-surface="soft-gray"] .app-shell-root {
+  background-color: #eef1f5;
+}
+
+html[data-app-mode="dark"],
+html[data-app-mode="dark"] body {
+  background-color: #0b1120;
+  color: #e2e8f0;
+}
+
+html[data-app-mode="dark"] .app-shell-root {
+  background-color: #0b1120;
+  color: #e2e8f0;
+}
+
+html[data-app-mode="dark"] .app-shell-root header,
+html[data-app-mode="dark"] .app-shell-root aside,
+html[data-app-mode="dark"] .app-shell-root nav.mobile-bottom-nav {
+  background-color: #0f172a;
+  border-color: #1e293b;
+  color: #e2e8f0;
+}
+
+html[data-app-mode="dark"] .app-shell-root main .bg-white {
+  background-color: #111827;
+  border-color: #1f2937;
+  color: #e2e8f0;
+}
+
+html[data-app-mode="dark"] .app-shell-root main .bg-slate-50 {
+  background-color: #0f172a;
+  border-color: #1e293b;
+}
+
+html[data-app-mode="dark"] .app-shell-root main .bg-slate-100 {
+  background-color: #1e293b;
+}
+
+html[data-app-mode="dark"] .app-shell-root main .text-slate-900,
+html[data-app-mode="dark"] .app-shell-root main .text-slate-800 {
+  color: #f1f5f9;
+}
+
+html[data-app-mode="dark"] .app-shell-root main .text-slate-700,
+html[data-app-mode="dark"] .app-shell-root main .text-slate-600 {
+  color: #cbd5e1;
+}
+
+html[data-app-mode="dark"] .app-shell-root main .text-slate-500 {
+  color: #94a3b8;
+}
+
+html[data-app-mode="dark"] .app-shell-root main .border-slate-200,
+html[data-app-mode="dark"] .app-shell-root main .border-slate-300 {
+  border-color: #334155;
+}
+
+html[data-app-mode="dark"] .app-shell-root main input,
+html[data-app-mode="dark"] .app-shell-root main select,
+html[data-app-mode="dark"] .app-shell-root main textarea {
+  background-color: #0f172a;
+  color: #f1f5f9;
+  border-color: #334155;
+}
+
+/* Sidebar style variants */
+html[data-app-sidebar="dark"] .app-shell-root > div > aside {
+  background-color: #0f172a;
+  border-color: #1e293b;
+  color: #e2e8f0;
+}
+
+html[data-app-sidebar="dark"] .app-shell-root > div > aside .text-slate-900,
+html[data-app-sidebar="dark"] .app-shell-root > div > aside .text-slate-800 {
+  color: #f8fafc;
+}
+
+html[data-app-sidebar="dark"] .app-shell-root > div > aside .text-slate-600,
+html[data-app-sidebar="dark"] .app-shell-root > div > aside .text-slate-500 {
+  color: #cbd5e1;
+}
+
+html[data-app-sidebar="dark"] .app-shell-root > div > aside .text-slate-400 {
+  color: #94a3b8;
+}
+
+html[data-app-sidebar="dark"] .app-shell-root > div > aside .border-slate-200 {
+  border-color: #1e293b;
+}
+
+html[data-app-sidebar="dark"] .app-shell-root > div > aside .hover\:bg-slate-100:hover {
+  background-color: rgba(255, 255, 255, 0.08);
+  color: #ffffff;
+}
+
+html[data-app-sidebar="accent"] .app-shell-root > div > aside {
+  background-color: var(--app-accent, #0f172a);
+  border-color: rgba(255, 255, 255, 0.14);
+  color: var(--app-accent-text, #ffffff);
+}
+
+html[data-app-sidebar="accent"] .app-shell-root > div > aside .text-slate-900,
+html[data-app-sidebar="accent"] .app-shell-root > div > aside .text-slate-800,
+html[data-app-sidebar="accent"] .app-shell-root > div > aside .text-slate-700,
+html[data-app-sidebar="accent"] .app-shell-root > div > aside .text-slate-600,
+html[data-app-sidebar="accent"] .app-shell-root > div > aside .text-slate-500,
+html[data-app-sidebar="accent"] .app-shell-root > div > aside .text-slate-400 {
+  color: color-mix(in srgb, var(--app-accent-text, #ffffff) 86%, transparent);
+}
+
+html[data-app-sidebar="accent"] .app-shell-root > div > aside .border-slate-200 {
+  border-color: rgba(255, 255, 255, 0.16);
+}
+
+html[data-app-sidebar="accent"] .app-shell-root > div > aside .app-accent-active {
+  background-color: rgba(255, 255, 255, 0.2) !important;
+  color: var(--app-accent-text, #ffffff) !important;
+}
+
+html[data-app-sidebar="accent"] .app-shell-root > div > aside .hover\:bg-slate-100:hover {
+  background-color: rgba(255, 255, 255, 0.12);
+}
+
+/* Header style variants */
+html[data-app-header="soft"] .app-shell-root header {
+  background-color: var(--app-accent-soft, #f1f5f9);
+  border-color: color-mix(in srgb, var(--app-accent, #0f172a) 16%, transparent);
+}
+
+html[data-app-header="accent"] .app-shell-root header {
+  background-color: var(--app-accent, #0f172a);
+  border-color: rgba(255, 255, 255, 0.14);
+  color: var(--app-accent-text, #ffffff);
+}
+
+html[data-app-header="accent"] .app-shell-root header .text-slate-900,
+html[data-app-header="accent"] .app-shell-root header .text-slate-600,
+html[data-app-header="accent"] .app-shell-root header .text-slate-400,
+html[data-app-header="accent"] .app-shell-root header .text-slate-300 {
+  color: color-mix(in srgb, var(--app-accent-text, #ffffff) 90%, transparent);
+}
+
+html[data-app-corner="sharp"] .app-shell-root .rounded-xl,
+html[data-app-corner="sharp"] .app-shell-root .rounded-2xl {
+  border-radius: 4px;
+}
+
+html[data-app-corner="sharp"] .app-shell-root .rounded-lg {
+  border-radius: 3px;
+}
+
+html[data-app-corner="rounded"] .app-shell-root .rounded-xl {
+  border-radius: 18px;
+}
+
+html[data-app-corner="rounded"] .app-shell-root .rounded-lg {
+  border-radius: 12px;
+}
+
+html[data-app-density="compact"] .app-shell-root main td,
+html[data-app-density="compact"] .app-shell-root main th {
+  padding-top: 0.35rem;
+  padding-bottom: 0.35rem;
+}
+
+.app-accent-active {
+  background-color: var(--app-accent, #0f172a) !important;
+  color: var(--app-accent-text, #ffffff) !important;
+}
+
+.app-accent-active svg {
+  color: var(--app-accent-text, #ffffff) !important;
+}
+
+.app-accent-soft {
+  background-color: var(--app-accent-soft, #f1f5f9);
+}
+
+.app-accent-text {
+  color: var(--app-accent, #0f172a);
+}
+
+.app-accent-dot {
+  background-color: var(--app-accent, #0f172a);
 }

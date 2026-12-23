@@ -31,8 +31,10 @@ import {
   MessageCircle,
   ExternalLink,
   Link2,
+  Camera,
 } from 'lucide-react';
 import { buildShipmentWhatsAppUrl } from '../utils/shipmentShare';
+import { exportTransporterRecapExcel, type RecapRange } from '../utils/opsExport';
 import { FreeOsmMap, FreeOsmSearchField } from './FreeOsmMap';
 import { ShipmentQrLabelModal, ShipmentQrScannerModal } from './ShipmentQrTools';
 import {
@@ -46,6 +48,7 @@ import {
 } from './SuratJalanModal';
 import { RouteReportModal } from './RouteReportModal';
 import { InputReviewModal, type ReviewPayload } from './InputReviewModal';
+import { PodPhotoModal } from './PodPhotoModal';
 import type {
   BoothProfile,
   CourierShipment,
@@ -67,10 +70,17 @@ const TASK_TYPE_OPTIONS: Array<{
 }> = [
   {
     value: 'KIRIM_BARANG',
-    label: 'Kirim Barang',
-    shortLabel: 'Kirim',
+    label: 'Kirim Stok (Surat Jalan)',
+    shortLabel: 'Kirim Stok',
     badgeClass: 'bg-blue-50 text-blue-800 border-blue-200',
     notePlaceholder: 'Misal: Kirim stok tambahan ke venue',
+  },
+  {
+    value: 'KIRIM_NON_STOK',
+    label: 'Kirim Non-Stok / Lainnya',
+    shortLabel: 'Non-Stok',
+    badgeClass: 'bg-violet-50 text-violet-800 border-violet-200',
+    notePlaceholder: 'Misal: Makan siang tim 15 box, kabel roll, banner booth',
   },
   {
     value: 'AMBIL_BARANG',
@@ -183,6 +193,10 @@ interface TransporterPanelProps {
     }
   ) => void;
   onDeleteShipment: (id: string) => void;
+  onSavePodPhoto?: (
+    shipment: CourierShipment,
+    pod: { dataUrl: string | null; caption: string; takenAt: string; takenBy: string }
+  ) => Promise<void> | void;
 }
 
 const STATUS_OPTIONS: Array<{ value: ShipmentStatus; label: string; colorClass: string }> = [
@@ -649,6 +663,7 @@ const TransporterWorkspace: React.FC<TransporterPanelProps & { hasMapsKey: boole
   onConfirmEventReceipt,
   onConfirmBoothReceipt,
   onDeleteShipment,
+  onSavePodPhoto,
   hasMapsKey,
 }) => {
   const [transporterName, setTransporterName] = useState('');
@@ -736,8 +751,10 @@ const TransporterWorkspace: React.FC<TransporterPanelProps & { hasMapsKey: boole
   const [qrScannerOpen, setQrScannerOpen] = useState(false);
   const [qrLabelShipment, setQrLabelShipment] = useState<CourierShipment | null>(null);
   const [lastCreatedShipment, setLastCreatedShipment] = useState<CourierShipment | null>(null);
+  const [recapRange, setRecapRange] = useState<RecapRange>('DAILY');
   const [suratJalanDoc, setSuratJalanDoc] = useState<SuratJalanDocumentData | null>(null);
   const [routeReportShipment, setRouteReportShipment] = useState<CourierShipment | null>(null);
+  const [podPhotoShipment, setPodPhotoShipment] = useState<CourierShipment | null>(null);
   const [receiptTargetShipment, setReceiptTargetShipment] = useState<CourierShipment | null>(null);
   const [attachedOutboundIds, setAttachedOutboundIds] = useState<string[]>([]);
   const [showOutboundPicker, setShowOutboundPicker] = useState(false);
@@ -1066,13 +1083,16 @@ const TransporterWorkspace: React.FC<TransporterPanelProps & { hasMapsKey: boole
   const kmByTaskType = useMemo(() => {
     const summary: Record<TransporterTaskType, { count: number; km: number }> = {
       KIRIM_BARANG: { count: 0, km: 0 },
+      KIRIM_NON_STOK: { count: 0, km: 0 },
       AMBIL_BARANG: { count: 0, km: 0 },
       ANTAR_ORANG: { count: 0, km: 0 },
     };
     for (const s of shipments) {
       const t: TransporterTaskType = s.taskType || 'KIRIM_BARANG';
-      summary[t].count += 1;
-      summary[t].km += getShipmentDistanceKm(s) ?? 0;
+      if (summary[t]) {
+        summary[t].count += 1;
+        summary[t].km += getShipmentDistanceKm(s) ?? 0;
+      }
     }
     return summary;
   }, [shipments]);
@@ -1138,7 +1158,14 @@ const TransporterWorkspace: React.FC<TransporterPanelProps & { hasMapsKey: boole
 
     if (taskType === 'KIRIM_BARANG' && selectedOutboundsForShipment.length === 0) {
       setFormError(
-        'Untuk tugas Kirim Barang, wajib melampirkan minimal 1 barang keluar dari Menu Barang Keluar. Pilih jenis tugas Ambil Barang atau Antar Orang jika tanpa barang keluar.'
+        'Untuk tugas Kirim Stok (Surat Jalan), wajib melampirkan minimal 1 barang keluar dari Menu Barang Keluar. Gunakan Kirim Non-Stok / Lainnya untuk makanan, perlengkapan, atau dokumen tanpa surat jalan.'
+      );
+      return;
+    }
+
+    if (taskType === 'KIRIM_NON_STOK' && !taskNote.trim()) {
+      setFormError(
+        'Isi keterangan barang yang dikirim (mis. konsumsi tim, kabel roll, perlengkapan booth) untuk tugas Kirim Non-Stok / Lainnya.'
       );
       return;
     }
@@ -1668,16 +1695,15 @@ const TransporterWorkspace: React.FC<TransporterPanelProps & { hasMapsKey: boole
             <span>
               {unlinkedOutbounds.length === 0 ? (
                 <>
-                  Tugas <strong>Kirim Barang</strong> wajib menggunakan barang keluar. Belum ada
-                  data barang keluar yang siap dikirim — catat dulu di{' '}
-                  <strong>Menu Barang Keluar</strong>, atau ubah Jenis Tugas ke{' '}
-                  <strong>Ambil Barang</strong> / <strong>Antar Orang</strong>.
+                  Tugas <strong>Kirim Stok (Surat Jalan)</strong> wajib memakai data barang keluar.
+                  Untuk makanan, perlengkapan, atau dokumen tanpa surat jalan, ubah Jenis Tugas ke{' '}
+                  <strong>Kirim Non-Stok / Lainnya</strong>.
                 </>
               ) : (
                 <>
-                  Tugas <strong>Kirim Barang</strong> wajib melampirkan minimal 1 barang keluar.
-                  Klik <strong>Pilih Semua</strong> atau centang surat jalan di bawah, atau ubah
-                  Jenis Tugas ke <strong>Ambil Barang</strong> / <strong>Antar Orang</strong>.
+                  Tugas <strong>Kirim Stok (Surat Jalan)</strong> wajib melampirkan minimal 1
+                  barang keluar. Klik <strong>Pilih Semua</strong> atau centang surat jalan di
+                  bawah, atau ubah ke <strong>Kirim Non-Stok / Lainnya</strong> jika bukan stok.
                 </>
               )}
             </span>
@@ -1881,7 +1907,11 @@ const TransporterWorkspace: React.FC<TransporterPanelProps & { hasMapsKey: boole
                   const nextTask = e.target.value as TransporterTaskType;
                   setTaskType(nextTask);
                   setFormError(null);
-                  if (nextTask === 'ANTAR_ORANG' || nextTask === 'AMBIL_BARANG') {
+                  if (
+                    nextTask === 'KIRIM_NON_STOK' ||
+                    nextTask === 'ANTAR_ORANG' ||
+                    nextTask === 'AMBIL_BARANG'
+                  ) {
                     setDestinationStorage('LAINNYA');
                   } else if (destinationStorage === 'LAINNYA') {
                     setDestinationStorage('STORAGE_EVENT');
@@ -1901,13 +1931,18 @@ const TransporterWorkspace: React.FC<TransporterPanelProps & { hasMapsKey: boole
               <label className="block text-xs font-medium text-slate-700 mb-1.5">
                 {taskType === 'ANTAR_ORANG'
                   ? 'Nama Penumpang / Keperluan'
+                  : taskType === 'KIRIM_NON_STOK'
+                  ? 'Keterangan Barang Non-Stok (Wajib)'
                   : 'Keterangan Tugas (Opsional)'}
               </label>
               <input
                 type="text"
                 maxLength={240}
                 value={taskNote}
-                onChange={(e) => setTaskNote(e.target.value)}
+                onChange={(e) => {
+                  setTaskNote(e.target.value);
+                  if (formError) setFormError(null);
+                }}
                 placeholder={getTaskTypeMeta(taskType).notePlaceholder}
                 className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-blue-600"
               />
@@ -2632,11 +2667,40 @@ const TransporterWorkspace: React.FC<TransporterPanelProps & { hasMapsKey: boole
                   <Download className="w-3.5 h-3.5" />
                   CSV
                 </button>
+
+                <div className="inline-flex items-center gap-1">
+                  <select
+                    value={recapRange}
+                    onChange={(e) => setRecapRange(e.target.value as RecapRange)}
+                    className="px-2 py-1.5 text-[11px] font-medium text-slate-700 bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-blue-600"
+                    title="Rentang waktu rekap Excel kurir"
+                  >
+                    <option value="DAILY">Hari Ini</option>
+                    <option value="WEEKLY">7 Hari</option>
+                    <option value="ALL">Semua</option>
+                  </select>
+                  <button
+                    type="button"
+                    disabled={shipments.length === 0}
+                    onClick={() => {
+                      const n = exportTransporterRecapExcel(shipments, recapRange);
+                      if (n === 0) {
+                        setFormError('Belum ada data pengiriman pada rentang waktu ini.');
+                      } else {
+                        setFormError(null);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-300 rounded-lg hover:bg-emerald-100 disabled:opacity-50 transition-colors whitespace-nowrap"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    Rekap Kurir
+                  </button>
+                </div>
               </div>
             </div>
 
             {/* KM Recap Strip per Jenis Tugas */}
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
               {TASK_TYPE_OPTIONS.map((opt) => {
                 const stat = kmByTaskType[opt.value];
                 const active = taskFilter === opt.value;
@@ -3028,6 +3092,8 @@ const TransporterWorkspace: React.FC<TransporterPanelProps & { hasMapsKey: boole
                                 ? 'Tugas: Antar Orang'
                                 : s.taskType === 'AMBIL_BARANG'
                                 ? 'Tugas: Ambil Barang'
+                                : s.taskType === 'KIRIM_NON_STOK'
+                                ? 'Tugas: Non-Stok / Lainnya'
                                 : s.destinationStorage === 'STORAGE_BOOTH'
                                 ? `${s.sourceStorage === 'STORAGE_EVENT' ? 'Event → ' : 'Toko → '}${
                                     (s.targetBoothId &&
@@ -3117,6 +3183,24 @@ const TransporterWorkspace: React.FC<TransporterPanelProps & { hasMapsKey: boole
                             </button>
                             <button
                               type="button"
+                              onClick={() => setPodPhotoShipment(s)}
+                              title={
+                                s.podPhotoDataUrl
+                                  ? `Lihat / ganti foto bukti serah terima ${s.resi}`
+                                  : `Unggah foto bukti serah terima ${s.resi}`
+                              }
+                              aria-label={`Foto bukti serah terima ${s.resi}`}
+                              className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded border transition-colors ${
+                                s.podPhotoDataUrl
+                                  ? 'text-emerald-800 bg-emerald-50 border-emerald-300 hover:bg-emerald-100'
+                                  : 'text-slate-700 bg-white border-slate-200 hover:bg-slate-100'
+                              }`}
+                            >
+                              <Camera className="w-3 h-3" />
+                              {s.podPhotoDataUrl ? 'Foto ✓' : 'Foto'}
+                            </button>
+                            <button
+                              type="button"
                               onClick={() => setQrLabelShipment(s)}
                               title={`Tampilkan QR Code ${s.resi}`}
                               aria-label={`QR Code ${s.resi}`}
@@ -3190,6 +3274,31 @@ const TransporterWorkspace: React.FC<TransporterPanelProps & { hasMapsKey: boole
         eventName={eventName}
         hasMapsKey={hasMapsKey}
         onClose={() => setRouteReportShipment(null)}
+      />
+
+      {/* Proof of Delivery (POD) Photo Modal */}
+      <PodPhotoModal
+        shipment={podPhotoShipment}
+        defaultActorName={defaultPicName}
+        onSave={async (sh, pod) => {
+          if (onSavePodPhoto) {
+            await onSavePodPhoto(sh, pod);
+          } else {
+            onUpdateShipment(sh.id, (prev) => ({
+              ...prev,
+              podPhotoDataUrl: pod.dataUrl || undefined,
+              podPhotoCaption: pod.dataUrl ? pod.caption : undefined,
+              podPhotoTakenAt: pod.dataUrl ? pod.takenAt : undefined,
+              podPhotoTakenBy: pod.dataUrl ? pod.takenBy : undefined,
+            }));
+          }
+          setSuccessMsg(
+            pod.dataUrl
+              ? `Foto bukti serah terima ${sh.resi} berhasil disimpan.`
+              : `Foto bukti serah terima ${sh.resi} dihapus.`
+          );
+        }}
+        onClose={() => setPodPhotoShipment(null)}
       />
 
       {/* PIC Storage Event / Booth Physical Receipt Verification Modal */}

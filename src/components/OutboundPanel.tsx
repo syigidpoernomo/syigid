@@ -10,6 +10,8 @@ import {
   ArrowRightLeft,
   Layers,
   X,
+  Download,
+  ScanBarcode,
 } from 'lucide-react';
 import type {
   ComputedStockItem,
@@ -26,6 +28,8 @@ import {
   type SuratJalanDocumentData,
 } from './SuratJalanModal';
 import { InputReviewModal, type ReviewPayload } from './InputReviewModal';
+import { BarcodeScannerModal } from './BarcodeScannerModal';
+import { exportOutboundRecapExcel, type RecapRange } from '../utils/opsExport';
 
 interface OutboundPanelProps {
   computedItems: ComputedStockItem[];
@@ -118,6 +122,9 @@ export const OutboundPanel: React.FC<OutboundPanelProps> = ({
   const [selectedOutboundIds, setSelectedOutboundIds] = useState<string[]>([]);
   const [suratJalanDoc, setSuratJalanDoc] = useState<SuratJalanDocumentData | null>(null);
   const [reviewPayload, setReviewPayload] = useState<ReviewPayload | null>(null);
+  const [scannerOpen, setScannerOpen] = useState(false);
+  const [scanToast, setScanToast] = useState<string | null>(null);
+  const [exportRange, setExportRange] = useState<RecapRange>('DAILY');
 
   useEffect(() => {
     if (booths.length > 0 && (targetBoothId === '__manual__' || !booths.some((b) => b.id === targetBoothId))) {
@@ -293,6 +300,47 @@ export const OutboundPanel: React.FC<OutboundPanelProps> = ({
         o.referenceNo.toLowerCase().includes(q)
     );
   }, [outbounds, historyQuery]);
+
+  const outboundsByRef = useMemo(() => {
+    const map = new Map<string, OutboundRecord[]>();
+    for (const o of outbounds) {
+      const ref = (o.referenceNo || '').trim();
+      if (!ref) continue;
+      const arr = map.get(ref);
+      if (arr) {
+        arr.push(o);
+      } else {
+        map.set(ref, [o]);
+      }
+    }
+    return map;
+  }, [outbounds]);
+
+  const handleBarcodeScanned = (rawCode: string) => {
+    const code = rawCode.trim().toLowerCase();
+    if (!code) return;
+    const match = computedItems.find(
+      (item) =>
+        (item.barcode || '').trim().toLowerCase() === code ||
+        (item.plu || '').trim().toLowerCase() === code
+    );
+    if (!match) {
+      setScanToast(`Kode "${rawCode}" tidak ditemukan di daftar barang.`);
+      window.setTimeout(() => setScanToast(null), 3500);
+      return;
+    }
+    if (entryMode === 'bulk') {
+      setBulkQtyMap((prev) => {
+        const cur = Math.max(0, Math.round(Number(prev[match.id] || 0) || 0));
+        return { ...prev, [match.id]: String(cur + 1) };
+      });
+      setScanToast(`+1 pcs ditambahkan: ${match.namaBarang}`);
+    } else {
+      setSelectedItemId(match.id);
+      setScanToast(`Barang dipilih: ${match.namaBarang}`);
+    }
+    window.setTimeout(() => setScanToast(null), 3000);
+  };
 
   const shipmentById = useMemo(() => {
     const map = new Map<string, CourierShipment>();
@@ -620,7 +668,7 @@ export const OutboundPanel: React.FC<OutboundPanelProps> = ({
                 >
                   <FileText className="w-3.5 h-3.5" />
                   {lastBatchRecords.length > 1
-                    ? `Surat Jalan Gabungan (${lastBatchRecords.length})`
+                    ? `Surat Jalan (${lastBatchRecords.length} SKU)`
                     : 'Surat Jalan'}
                 </button>
               )}
@@ -676,7 +724,21 @@ export const OutboundPanel: React.FC<OutboundPanelProps> = ({
                     ))}
                   </select>
                 )}
+                <button
+                  type="button"
+                  onClick={() => setScannerOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-800 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors shrink-0"
+                  title="Scan barcode lewat kamera HP untuk menambah barang keluar"
+                >
+                  <ScanBarcode className="w-3.5 h-3.5 text-blue-700" />
+                  Scan
+                </button>
               </div>
+              {scanToast && (
+                <div className="px-3 py-1.5 rounded-lg bg-blue-50 border border-blue-200 text-[11px] font-medium text-blue-900">
+                  {scanToast}
+                </div>
+              )}
 
               <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
                 <div className="flex flex-wrap items-center gap-2.5 text-slate-600">
@@ -1257,15 +1319,43 @@ export const OutboundPanel: React.FC<OutboundPanelProps> = ({
                 beberapa item untuk Surat Jalan gabungan
               </p>
             </div>
-            <div className="relative w-full sm:w-56">
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={historyQuery}
-                onChange={(e) => setHistoryQuery(e.target.value)}
-                placeholder="Cari barang / Barcode / PLU / ref..."
-                className="w-full pl-8 pr-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:bg-white focus:outline-none focus:border-blue-600"
-              />
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative w-full sm:w-52">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={historyQuery}
+                  onChange={(e) => setHistoryQuery(e.target.value)}
+                  placeholder="Cari barang / PLU / ref..."
+                  className="w-full pl-8 pr-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:bg-white focus:outline-none focus:border-blue-600"
+                />
+              </div>
+              <div className="inline-flex items-center gap-1">
+                <select
+                  value={exportRange}
+                  onChange={(e) => setExportRange(e.target.value as RecapRange)}
+                  className="px-2 py-1.5 text-[11px] font-medium text-slate-700 bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-blue-600"
+                >
+                  <option value="DAILY">Hari Ini</option>
+                  <option value="WEEKLY">7 Hari</option>
+                  <option value="ALL">Semua</option>
+                </select>
+                <button
+                  type="button"
+                  disabled={outbounds.length === 0}
+                  onClick={() => {
+                    const count = exportOutboundRecapExcel(outbounds, exportRange);
+                    if (count === 0) {
+                      setScanToast('Belum ada data barang keluar pada rentang waktu ini.');
+                      window.setTimeout(() => setScanToast(null), 3000);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Rekap Excel
+                </button>
+              </div>
             </div>
           </div>
 
@@ -1347,8 +1437,15 @@ export const OutboundPanel: React.FC<OutboundPanelProps> = ({
                         />
                       </td>
                       <td className="py-3 px-3 align-top whitespace-nowrap">
-                        <div className="font-mono font-medium text-slate-900">
-                          {rec.referenceNo}
+                        <div className="flex items-center gap-1.5">
+                          <span className="font-mono font-medium text-slate-900">
+                            {rec.referenceNo}
+                          </span>
+                          {(outboundsByRef.get(rec.referenceNo)?.length || 1) > 1 && (
+                            <span className="px-1.5 py-0.5 text-[10px] font-medium bg-blue-50 text-blue-800 border border-blue-200 rounded">
+                              {outboundsByRef.get(rec.referenceNo)?.length} SKU
+                            </span>
+                          )}
                         </div>
                         <div className="text-[11px] font-mono text-slate-500 mt-0.5">
                           OUT {rec.dateSlot}
@@ -1381,8 +1478,11 @@ export const OutboundPanel: React.FC<OutboundPanelProps> = ({
                         <div className="inline-flex items-center justify-end gap-1.5">
                           <button
                             type="button"
-                            onClick={() => openSuratJalanForRecords([rec])}
-                            title={`Buka & cetak Surat Jalan ${rec.referenceNo}`}
+                            onClick={() => {
+                              const sameRef = outboundsByRef.get(rec.referenceNo);
+                              openSuratJalanForRecords(sameRef && sameRef.length > 0 ? sameRef : [rec]);
+                            }}
+                            title={`Buka & cetak 1 Surat Jalan ${rec.referenceNo}`}
                             className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-800 bg-white border border-slate-300 rounded-md hover:bg-slate-100 transition-colors"
                           >
                             <FileText className="w-3.5 h-3.5 text-slate-600" />
@@ -1422,6 +1522,18 @@ export const OutboundPanel: React.FC<OutboundPanelProps> = ({
 
       {/* Surat Jalan Preview & Print Modal */}
       <SuratJalanModal data={suratJalanDoc} onClose={() => setSuratJalanDoc(null)} />
+      <BarcodeScannerModal
+        open={scannerOpen}
+        title="Scan Barcode Barang Keluar"
+        subtitle={
+          entryMode === 'bulk'
+            ? 'Scan beruntun untuk menambah +1 pcs tiap barang.'
+            : 'Scan untuk memilih barang satuan.'
+        }
+        continuous={entryMode === 'bulk'}
+        onScan={handleBarcodeScanned}
+        onClose={() => setScannerOpen(false)}
+      />
     </div>
   );
 };

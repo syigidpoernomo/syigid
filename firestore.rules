@@ -514,6 +514,25 @@ service cloud.firestore {
       );
     }
 
+    function isValidOptionalPodPhoto(data) {
+      return (
+        (!('podPhotoDataUrl' in data) || data.podPhotoDataUrl == null || (
+          data.podPhotoDataUrl is string &&
+          data.podPhotoDataUrl.size() <= 240000 &&
+          data.podPhotoDataUrl.matches('^data:image/(jpeg|jpg|png|webp);base64,.*')
+        )) &&
+        (!('podPhotoCaption' in data) || data.podPhotoCaption == null || (
+          data.podPhotoCaption is string && data.podPhotoCaption.size() <= 200
+        )) &&
+        (!('podPhotoTakenAt' in data) || data.podPhotoTakenAt == null || (
+          data.podPhotoTakenAt is string && data.podPhotoTakenAt.size() <= 64
+        )) &&
+        (!('podPhotoTakenBy' in data) || data.podPhotoTakenBy == null || (
+          data.podPhotoTakenBy is string && data.podPhotoTakenBy.size() <= 120
+        ))
+      );
+    }
+
     function isValidCourierShipment(data) {
       return data.keys().hasAll([
           'id', 'resi', 'courierName', 'courierPhone', 'vehicleLabel', 'status',
@@ -528,7 +547,9 @@ service cloud.firestore {
           'outboundIds', 'itemsSummary', 'origin', 'destination',
           'kmStart', 'kmEnd', 'distanceKm', 'distanceMeters', 'durationMillis',
           'currentPosition', 'progressPercent', 'trackingMode', 'logs',
-          'eventReceipt', 'eventStockCredited', 'createdByUid', 'orgScope', 'createdAt', 'updatedAt'
+          'eventReceipt', 'eventStockCredited',
+          'podPhotoDataUrl', 'podPhotoCaption', 'podPhotoTakenAt', 'podPhotoTakenBy',
+          'createdByUid', 'orgScope', 'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.id) &&
         data.resi is string && data.resi.size() >= 3 && data.resi.size() <= 64 &&
@@ -536,7 +557,7 @@ service cloud.firestore {
         data.courierPhone is string && data.courierPhone.size() <= 40 &&
         data.vehicleLabel is string && data.vehicleLabel.size() <= 120 &&
         data.status is string && data.status in ['DISIAPKAN', 'DALAM_PERJALANAN', 'TIBA_TUJUAN', 'SELESAI'] &&
-        (!('taskType' in data) || data.taskType == null || (data.taskType is string && data.taskType in ['KIRIM_BARANG', 'AMBIL_BARANG', 'ANTAR_ORANG'])) &&
+        (!('taskType' in data) || data.taskType == null || (data.taskType is string && data.taskType in ['KIRIM_BARANG', 'KIRIM_NON_STOK', 'AMBIL_BARANG', 'ANTAR_ORANG'])) &&
         (!('taskNote' in data) || data.taskNote == null || (data.taskNote is string && data.taskNote.size() <= 240)) &&
         data.destinationStorage is string && data.destinationStorage in ['STORAGE_EVENT', 'STORAGE_BOOTH', 'LAINNYA'] &&
         (!('targetBoothId' in data) || data.targetBoothId == null || (data.targetBoothId is string && data.targetBoothId.size() <= 64)) &&
@@ -564,6 +585,7 @@ service cloud.firestore {
         data.logs is list && data.logs.size() <= 50 &&
         (data.logs.size() == 0 || (data.logs[0] is map && data.logs[0].message is string && data.logs[0].message.size() <= 400)) &&
         isValidOptionalEventReceipt(data) &&
+        isValidOptionalPodPhoto(data) &&
         data.eventStockCredited is bool &&
         isValidId(data.createdByUid) &&
         isValidOrgScope(data.orgScope) &&
@@ -687,6 +709,22 @@ service cloud.firestore {
       );
     }
 
+    function isValidLobbyHighlight(item) {
+      return item is map &&
+        item.keys().hasAll(['title', 'desc']) &&
+        item.keys().hasOnly(['title', 'desc']) &&
+        item.title is string && item.title.size() >= 1 && item.title.size() <= 40 &&
+        item.desc is string && item.desc.size() >= 1 && item.desc.size() <= 110;
+    }
+
+    function isValidLobbyHighlights(val) {
+      return val is list &&
+        val.size() <= 3 &&
+        (val.size() < 1 || isValidLobbyHighlight(val[0])) &&
+        (val.size() < 2 || isValidLobbyHighlight(val[1])) &&
+        (val.size() < 3 || isValidLobbyHighlight(val[2]));
+    }
+
     function isValidLobbyConfig(data) {
       return data.keys().hasAll([
           'id', 'brandName', 'eyebrow', 'title', 'subtitle', 'footerText',
@@ -698,7 +736,9 @@ service cloud.firestore {
           'id', 'brandName', 'eyebrow', 'title', 'subtitle', 'footerText',
           'showHeroImage', 'heroImageUrl', 'heroImageFit', 'accent',
           'accentColor', 'pageBgColor', 'cardBgColor', 'textColor', 'mutedTextColor',
-          'headingFont', 'bodyFont', 'orgScope', 'updatedByUid', 'clientUpdatedAt', 'updatedAt'
+          'headingFont', 'bodyFont', 'orgScope', 'updatedByUid', 'clientUpdatedAt', 'updatedAt',
+          'layoutStyle', 'bgStyle', 'cardStyle', 'cornerStyle', 'buttonStyle',
+          'announcementText', 'continueLocalText', 'showHighlights', 'highlights'
         ]) &&
         data.id == 'lobby' &&
         data.brandName is string && data.brandName.size() >= 1 && data.brandName.size() <= 40 &&
@@ -717,6 +757,52 @@ service cloud.firestore {
         isValidHexColor(data.mutedTextColor) &&
         isValidLobbyFont(data.headingFont) &&
         isValidLobbyFont(data.bodyFont) &&
+        (!('layoutStyle' in data) || (data.layoutStyle is string && data.layoutStyle in ['split-right', 'split-left', 'centered', 'banner-top'])) &&
+        (!('bgStyle' in data) || (data.bgStyle is string && data.bgStyle in ['solid', 'gradient', 'dots', 'grid'])) &&
+        (!('cardStyle' in data) || (data.cardStyle is string && data.cardStyle in ['solid', 'elevated', 'glass', 'bordered'])) &&
+        (!('cornerStyle' in data) || (data.cornerStyle is string && data.cornerStyle in ['default', 'rounded', 'sharp'])) &&
+        (!('buttonStyle' in data) || (data.buttonStyle is string && data.buttonStyle in ['default', 'pill', 'sharp'])) &&
+        (!('announcementText' in data) || (data.announcementText is string && data.announcementText.size() <= 140)) &&
+        (!('continueLocalText' in data) || (data.continueLocalText is string && data.continueLocalText.size() <= 50)) &&
+        (!('showHighlights' in data) || data.showHighlights is bool) &&
+        (!('highlights' in data) || isValidLobbyHighlights(data.highlights)) &&
+        isValidOrgScope(data.orgScope) &&
+        isValidId(data.updatedByUid) &&
+        data.clientUpdatedAt is string && data.clientUpdatedAt.size() >= 8 && data.clientUpdatedAt.size() <= 40 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAppearanceConfig(data) {
+      return data.keys().hasAll([
+          'id', 'presetId', 'accentColor', 'accentHoverColor', 'accentSoftBg',
+          'mode', 'fontId', 'density', 'cornerStyle', 'brandTitle', 'brandSubtitle',
+          'orgScope', 'updatedByUid', 'clientUpdatedAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'presetId', 'accentColor', 'accentHoverColor', 'accentSoftBg',
+          'mode', 'fontId', 'density', 'cornerStyle', 'brandTitle', 'brandSubtitle',
+          'orgScope', 'updatedByUid', 'clientUpdatedAt', 'updatedAt',
+          'surfaceTheme', 'sidebarStyle', 'headerStyle', 'fontScale', 'brandBadgeText'
+        ]) &&
+        data.id == 'appearance' &&
+        data.presetId is string && data.presetId in [
+          'slate', 'blue', 'indigo', 'emerald', 'teal', 'rose', 'amber', 'violet',
+          'cyan', 'orange', 'pink', 'stone', 'custom'
+        ] &&
+        isValidHexColor(data.accentColor) &&
+        isValidHexColor(data.accentHoverColor) &&
+        isValidHexColor(data.accentSoftBg) &&
+        data.mode is string && data.mode in ['light', 'dark'] &&
+        data.fontId is string && data.fontId in ['dm-sans', 'plus-jakarta', 'inter', 'poppins', 'space-grotesk', 'nunito'] &&
+        data.density is string && data.density in ['comfortable', 'compact'] &&
+        data.cornerStyle is string && data.cornerStyle in ['default', 'rounded', 'sharp'] &&
+        data.brandTitle is string && data.brandTitle.size() >= 1 && data.brandTitle.size() <= 32 &&
+        data.brandSubtitle is string && data.brandSubtitle.size() >= 1 && data.brandSubtitle.size() <= 48 &&
+        (!('surfaceTheme' in data) || (data.surfaceTheme is string && data.surfaceTheme in ['clean', 'warm', 'soft-gray'])) &&
+        (!('sidebarStyle' in data) || (data.sidebarStyle is string && data.sidebarStyle in ['light', 'accent', 'dark'])) &&
+        (!('headerStyle' in data) || (data.headerStyle is string && data.headerStyle in ['clean', 'accent', 'soft'])) &&
+        (!('fontScale' in data) || (data.fontScale is string && data.fontScale in ['sm', 'md', 'lg'])) &&
+        (!('brandBadgeText' in data) || (data.brandBadgeText is string && data.brandBadgeText.size() <= 3)) &&
         isValidOrgScope(data.orgScope) &&
         isValidId(data.updatedByUid) &&
         data.clientUpdatedAt is string && data.clientUpdatedAt.size() >= 8 && data.clientUpdatedAt.size() <= 40 &&
@@ -1271,16 +1357,10 @@ service cloud.firestore {
     match /auditLogs/{logId} {
       allow get: if isVerified() && isValidId(logId) && (
         (resource == null && isActiveStaff()) ||
-        (resource != null && existing().orgScope == 'kartustok-internal' && (
-          isCentralWarehouseOrSupervisor() ||
-          isAssignedBooth(existing().locationId)
-        ))
+        (resource != null && existing().orgScope == 'kartustok-internal' && isSuperAdmin())
       );
 
-      allow list: if isVerified() && existing().orgScope == 'kartustok-internal' && (
-        isCentralWarehouseOrSupervisor() ||
-        isAssignedBooth(existing().locationId)
-      );
+      allow list: if isVerified() && existing().orgScope == 'kartustok-internal' && isSuperAdmin();
 
       allow create: if isVerified() &&
         isValidId(logId) &&
@@ -1343,8 +1423,10 @@ service cloud.firestore {
             (incoming().logs.size() == 0 || (incoming().logs[0] is map && incoming().logs[0].message is string && incoming().logs[0].message.size() <= 400)) &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'status', 'progressPercent', 'trackingMode', 'currentPosition',
-              'kmStart', 'kmEnd', 'distanceKm', 'distanceMeters', 'logs', 'updatedAt'
-            ])) ||
+              'kmStart', 'kmEnd', 'distanceKm', 'distanceMeters', 'logs',
+              'podPhotoDataUrl', 'podPhotoCaption', 'podPhotoTakenAt', 'podPhotoTakenBy',
+              'updatedAt'
+            ]) && isValidOptionalPodPhoto(incoming())) ||
           // Action 2: PIC Storage Event / Booth / Supervisor / Admin confirms physical receipt -> SELESAI
           (existing().status != 'SELESAI' &&
             (isSuperAdmin() || isSupervisorEvent() || isStaffEvent() || (isStaffBooth() && existing().destinationStorage == 'STORAGE_BOOTH' && (!('targetBoothId' in existing()) || existing().targetBoothId == null || existing().targetBoothId == '' || isAssignedBooth(existing().targetBoothId)))) &&
@@ -1359,8 +1441,10 @@ service cloud.firestore {
             isValidOptionalEventReceipt(incoming()) &&
             incoming().eventReceipt.receivedByUid == request.auth.uid &&
             incoming().diff(existing()).affectedKeys().hasOnly([
-              'status', 'progressPercent', 'trackingMode', 'eventReceipt', 'eventStockCredited', 'logs', 'updatedAt'
-            ])) ||
+              'status', 'progressPercent', 'trackingMode', 'eventReceipt', 'eventStockCredited', 'logs',
+              'podPhotoDataUrl', 'podPhotoCaption', 'podPhotoTakenAt', 'podPhotoTakenBy',
+              'updatedAt'
+            ]) && isValidOptionalPodPhoto(incoming())) ||
           // Action 3: Admin / Supervisor / Gudang Toko edits shipment metadata before completion
           (existing().status != 'SELESAI' &&
             (isSuperAdmin() || isSupervisorEvent() || isAdminToko()) &&
@@ -1387,6 +1471,12 @@ service cloud.firestore {
             (!('distanceMeters' in incoming()) || incoming().distanceMeters == null || (incoming().distanceMeters is number && incoming().distanceMeters >= 0)) &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'kmStart', 'kmEnd', 'distanceKm', 'distanceMeters', 'updatedAt'
+            ])) ||
+          // Action 5: Proof of Delivery (POD) photo upload / update by active staff
+          ((isCentralWarehouseOrSupervisor() || isTransporter() || isStaffEvent() || isStaffBooth()) &&
+            isValidOptionalPodPhoto(incoming()) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'podPhotoDataUrl', 'podPhotoCaption', 'podPhotoTakenAt', 'podPhotoTakenBy', 'updatedAt'
             ]))
         );
 
@@ -1578,17 +1668,18 @@ service cloud.firestore {
         isCentralWarehouseOrSupervisor();
     }
 
-    // Public Lobby Appearance (Zero PII, visible before login, editable strictly by bootstrapped owner)
+    // Public Lobby & App Appearance (Zero PII, visible before login, editable strictly by Admin / Super Admin / Owner)
     match /publicConfig/{configId} {
-      allow get: if isValidId(configId) && configId == 'lobby';
+      allow get: if isValidId(configId) && configId in ['lobby', 'appearance'];
       allow list: if false;
 
-      allow create, update: if isBootstrappedSuperAdmin() &&
+      allow create, update: if isSuperAdmin() &&
         isValidId(configId) &&
-        configId == 'lobby' &&
-        isValidLobbyConfig(incoming()) &&
         incoming().updatedByUid == request.auth.uid &&
-        incoming().updatedAt == request.time;
+        incoming().updatedAt == request.time && (
+          (configId == 'lobby' && isValidLobbyConfig(incoming())) ||
+          (configId == 'appearance' && isValidAppearanceConfig(incoming()))
+        );
 
       allow delete: if false;
     }

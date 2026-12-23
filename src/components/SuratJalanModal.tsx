@@ -38,6 +38,10 @@ export interface SuratJalanDocumentData {
   distanceKm?: number;
   notes?: string;
   lines: SuratJalanLine[];
+  podPhotoDataUrl?: string;
+  podPhotoCaption?: string;
+  podPhotoTakenAt?: string;
+  podPhotoTakenBy?: string;
 }
 
 function escapeHtml(raw: string): string {
@@ -117,7 +121,7 @@ export function buildSuratJalanFromOutbounds(
   ).join(' · ');
 
   return {
-    documentNo: sorted.length > 1 && !shipment ? `${baseDocNo}-GAB` : baseDocNo,
+    documentNo: baseDocNo,
     sourceType: 'OUTBOUND',
     issuedAt: first?.createdAt || new Date().toISOString(),
     dateLabel: uniqueDates.join(', ') || undefined,
@@ -210,6 +214,10 @@ export function buildSuratJalanFromShipment(
     distanceKm: getShipmentDistanceKm(shipment),
     notes: combinedNotes || undefined,
     lines,
+    podPhotoDataUrl: shipment.podPhotoDataUrl,
+    podPhotoCaption: shipment.podPhotoCaption,
+    podPhotoTakenAt: shipment.podPhotoTakenAt,
+    podPhotoTakenBy: shipment.podPhotoTakenBy,
   };
 }
 
@@ -232,6 +240,13 @@ export const SuratJalanModal: React.FC<SuratJalanModalProps> = ({ data, onClose 
   const [copied, setCopied] = useState(false);
   const [activeRefFilter, setActiveRefFilter] = useState<string>('ALL');
   const [docNoOverrides, setDocNoOverrides] = useState<Record<string, string>>({});
+  const [mergeDuplicates, setMergeDuplicates] = useState<boolean>(true);
+  const [itemsPerPage, setItemsPerPage] = useState<'AUTO' | 10 | 15 | 20>(10);
+  const [paperLayout, setPaperLayout] = useState<
+    'a4-portrait' | 'a4-landscape' | 'a5-landscape' | 'thermal-58' | 'thermal-80'
+  >('a4-portrait');
+  const [compactPrint, setCompactPrint] = useState<boolean>(true);
+  const [showLegacySplit, setShowLegacySplit] = useState<boolean>(false);
 
   useEffect(() => {
     if (!data) {
@@ -254,6 +269,7 @@ export const SuratJalanModal: React.FC<SuratJalanModalProps> = ({ data, onClose 
     setCopied(false);
     setActiveRefFilter('ALL');
     setDocNoOverrides({});
+    setShowLegacySplit(false);
   }, [data]);
 
   const docGroups = useMemo(() => {
@@ -286,10 +302,46 @@ export const SuratJalanModal: React.FC<SuratJalanModalProps> = ({ data, onClose 
     [activeRefFilter, docGroups]
   );
 
+  const consolidateLines = (sourceLines: SuratJalanLine[]): SuratJalanLine[] => {
+    if (!mergeDuplicates) return sourceLines;
+    const map = new Map<string, SuratJalanLine>();
+    for (const line of sourceLines) {
+      const key = `${(line.plu || '').trim().toLowerCase()}|${(line.barcode || '').trim().toLowerCase()}|${line.namaBarang.trim().toLowerCase()}`;
+      const existing = map.get(key);
+      if (existing) {
+        existing.qty += Number(line.qty) || 0;
+        if (line.referenceNo && !existing.referenceNo?.includes(line.referenceNo)) {
+          existing.referenceNo = existing.referenceNo
+            ? `${existing.referenceNo}, ${line.referenceNo}`
+            : line.referenceNo;
+        }
+        if (line.note && !existing.note?.includes(line.note)) {
+          existing.note = existing.note ? `${existing.note}; ${line.note}` : line.note;
+        }
+      } else {
+        map.set(key, { ...line, qty: Number(line.qty) || 0 });
+      }
+    }
+    return Array.from(map.values());
+  };
+
   const visibleLines = useMemo(
-    () => (activeGroup ? activeGroup.lines : data?.lines || []),
-    [activeGroup, data]
+    () => consolidateLines(activeGroup ? activeGroup.lines : data?.lines || []),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [activeGroup, data, mergeDuplicates]
   );
+
+  const isThermalLayout = paperLayout === 'thermal-58' || paperLayout === 'thermal-80';
+
+  const estimatedPageCount = useMemo(() => {
+    if (isThermalLayout) return 1;
+    if (visibleLines.length === 0) return 1;
+    if (itemsPerPage === 'AUTO') {
+      const perSheet = paperLayout === 'a5-landscape' ? (compactPrint ? 12 : 8) : compactPrint ? 24 : 16;
+      return Math.max(1, Math.ceil(visibleLines.length / perSheet));
+    }
+    return Math.max(1, Math.ceil(visibleLines.length / itemsPerPage));
+  }, [visibleLines.length, itemsPerPage, paperLayout, compactPrint, isThermalLayout]);
 
   const qrPayload = data?.resi || docNo || data?.documentNo || '';
 
@@ -393,7 +445,7 @@ export const SuratJalanModal: React.FC<SuratJalanModalProps> = ({ data, onClose 
     }, 250);
   };
 
-  const buildRowsHtml = (linesToRender: SuratJalanLine[]) =>
+  const buildRowsHtml = (linesToRender: SuratJalanLine[], startIndex = 0) =>
     linesToRender.length > 0
       ? linesToRender
           .map((line, idx) => {
@@ -405,7 +457,7 @@ export const SuratJalanModal: React.FC<SuratJalanModalProps> = ({ data, onClose 
                 .join(' / ');
 
               return `<tr>
-                <td class="c-center">${idx + 1}</td>
+                <td class="c-center">${startIndex + idx + 1}</td>
                 <td class="mono">${escapeHtml(codeLabel || '-')}</td>
                 <td>
                   <div class="item-name">${escapeHtml(line.namaBarang)}</div>
@@ -419,7 +471,7 @@ export const SuratJalanModal: React.FC<SuratJalanModalProps> = ({ data, onClose 
                 <td class="c-center"><span class="write-line"></span></td>
                 <td class="check-cell">
                   <span class="chk"><span class="box"></span> Sesuai</span>
-                  <span class="chk"><span class="box"></span> Kurang/Rusak</span>
+                  <span class="chk"><span class="box"></span> Krg/Rsk</span>
                 </td>
                 <td class="note-cell">${escapeHtml(line.note || '')}</td>
               </tr>`;
@@ -430,443 +482,377 @@ export const SuratJalanModal: React.FC<SuratJalanModalProps> = ({ data, onClose 
               (_, idx) => `<tr>
                 <td class="c-center">${idx + 1}</td>
                 <td class="mono">&nbsp;</td>
-                <td style="height:26px;">&nbsp;</td>
+                <td style="height:22px;">&nbsp;</td>
                 <td class="c-right">&nbsp;</td>
                 <td class="c-center"><span class="write-line"></span></td>
                 <td class="check-cell">
                   <span class="chk"><span class="box"></span> Sesuai</span>
-                  <span class="chk"><span class="box"></span> Kurang/Rusak</span>
+                  <span class="chk"><span class="box"></span> Krg/Rsk</span>
                 </td>
                 <td>&nbsp;</td>
               </tr>`
             )
             .join('');
 
-  const handlePrint = () => {
-    const iframe = document.createElement('iframe');
-    iframe.style.position = 'fixed';
-    iframe.style.right = '0';
-    iframe.style.bottom = '0';
-    iframe.style.width = '0';
-    iframe.style.height = '0';
-    iframe.style.border = '0';
-    document.body.appendChild(iframe);
+  const pageSizeCss =
+    paperLayout === 'a4-landscape'
+      ? 'A4 landscape'
+      : paperLayout === 'a5-landscape'
+      ? 'A5 landscape'
+      : paperLayout === 'thermal-58'
+      ? '58mm auto'
+      : paperLayout === 'thermal-80'
+      ? '80mm auto'
+      : 'A4 portrait';
 
-    const doc = iframe.contentWindow?.document;
-    if (!doc) {
-      document.body.removeChild(iframe);
-      return;
-    }
+  const buildThermalDocumentHtml = (
+    docTitle: string,
+    sections: Array<{
+      docNoLabel: string;
+      refLabel?: string;
+      lines: SuratJalanLine[];
+      includeQr: boolean;
+    }>
+  ) => {
+    const is58 = paperLayout === 'thermal-58';
+    const widthMm = is58 ? '54mm' : '74mm';
+    const bodyFont = is58 ? '9.5px' : '10.5px';
+    const qrSize = is58 ? '96px' : '116px';
 
-    const rowsHtml = buildRowsHtml(visibleLines);
+    const receipts = sections.map((sec) => {
+      const secTotalQty = sec.lines.reduce((sum, l) => sum + (Number(l.qty) || 0), 0);
+      const itemsHtml =
+        sec.lines.length > 0
+          ? sec.lines
+              .map(
+                (line, idx) => `<div class="item">
+                  <div class="item-top">
+                    <span>${idx + 1}. ${escapeHtml(line.namaBarang)}</span>
+                    <strong>${line.qty} pcs</strong>
+                  </div>
+                  <div class="item-sub">${escapeHtml(
+                    [line.plu && line.plu !== '-' ? `PLU ${line.plu}` : '', line.barcode && line.barcode !== '-' ? line.barcode : '']
+                      .filter(Boolean)
+                      .join(' · ') || '-'
+                  )}</div>
+                </div>`
+              )
+              .join('')
+          : '<div class="muted">(Daftar barang diisi manual)</div>';
 
-    const html = `<!doctype html>
+      return `<section class="receipt page-break">
+        <div class="center">
+          <div class="brand">SURAT JALAN</div>
+          ${data.eventName ? `<div class="sub">${escapeHtml(data.eventName)}</div>` : ''}
+          <div class="doc-no">${escapeHtml(sec.docNoLabel)}</div>
+          <div class="sub">${escapeHtml(displayDate)}${displayTime ? ` ${escapeHtml(displayTime)}` : ''}</div>
+          ${data.resi ? `<div class="sub">Resi: ${escapeHtml(data.resi)}</div>` : ''}
+        </div>
+        <div class="dash"></div>
+        <div class="meta">
+          <div><span>Asal:</span> ${escapeHtml(effectiveSender)}</div>
+          <div><span>Tujuan:</span> ${escapeHtml(effectiveRecipient)}</div>
+          ${recipientAddress.trim() ? `<div class="sub">${escapeHtml(recipientAddress.trim())}</div>` : ''}
+          ${courierName.trim() ? `<div><span>Kurir:</span> ${escapeHtml(courierName.trim())}${vehicleLabel.trim() ? ` (${escapeHtml(vehicleLabel.trim())})` : ''}</div>` : ''}
+          ${notes.trim() ? `<div><span>Ket:</span> ${escapeHtml(notes.trim())}</div>` : ''}
+        </div>
+        <div class="dash"></div>
+        ${itemsHtml}
+        <div class="dash"></div>
+        <div class="total-row">
+          <span>TOTAL (${sec.lines.length} SKU)</span>
+          <strong>${secTotalQty} pcs</strong>
+        </div>
+        ${
+          sec.includeQr && qrDataUrl
+            ? `<div class="center qr-wrap"><img src="${qrDataUrl}" alt="QR" /><div class="sub">${escapeHtml(qrPayload)}</div></div>`
+            : ''
+        }
+        <div class="sig">
+          <div>Pengirim<br /><br />(...............)</div>
+          <div>Penerima<br /><br />(...............)</div>
+        </div>
+        <div class="center muted stamp">Cek fisik sebelum tanda tangan</div>
+      </section>`;
+    });
+
+    return `<!doctype html>
 <html lang="id">
 <head>
   <meta charset="utf-8" />
-  <title>Surat Jalan ${escapeHtml(effectiveDocNo)}</title>
+  <title>${escapeHtml(docTitle)}</title>
   <style>
-    @page { size: A4 portrait; margin: 14mm; }
+    @page { size: ${pageSizeCss}; margin: 2mm; }
+    * { box-sizing: border-box; }
+    body {
+      font-family: ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
+      font-size: ${bodyFont};
+      line-height: 1.3;
+      color: #000;
+      margin: 0;
+      padding: 0;
+    }
+    .receipt { width: ${widthMm}; margin: 0 auto; padding: 2mm 0; }
+    .page-break { page-break-after: always; break-after: page; }
+    .page-break:last-child { page-break-after: auto; break-after: auto; }
+    .center { text-align: center; }
+    .brand { font-size: 13px; font-weight: 800; letter-spacing: 0.06em; }
+    .doc-no { font-weight: 700; margin-top: 2px; }
+    .sub { font-size: 8.5px; color: #222; }
+    .muted { font-size: 8.5px; color: #333; }
+    .dash { border-top: 1px dashed #000; margin: 4px 0; }
+    .meta div { margin-bottom: 1.5px; }
+    .meta span { font-weight: 700; }
+    .item { margin-bottom: 3.5px; }
+    .item-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 6px; }
+    .item-top strong { white-space: nowrap; }
+    .item-sub { font-size: 8px; color: #333; }
+    .total-row { display: flex; justify-content: space-between; font-size: 11px; font-weight: 800; }
+    .qr-wrap { margin-top: 6px; }
+    .qr-wrap img { width: ${qrSize}; height: ${qrSize}; display: inline-block; }
+    .sig { display: flex; justify-content: space-between; text-align: center; margin-top: 8px; font-size: 8.5px; }
+    .stamp { margin-top: 6px; }
+  </style>
+</head>
+<body>${receipts.join('')}</body>
+</html>`;
+  };
+
+  const paginateLines = (linesArr: SuratJalanLine[]): SuratJalanLine[][] => {
+    if (linesArr.length === 0) return [[]];
+    if (itemsPerPage === 'AUTO') return [linesArr];
+    const chunks: SuratJalanLine[][] = [];
+    for (let i = 0; i < linesArr.length; i += itemsPerPage) {
+      chunks.push(linesArr.slice(i, i + itemsPerPage));
+    }
+    return chunks;
+  };
+
+  const buildPrintDocumentHtml = (
+    docTitle: string,
+    sections: Array<{
+      docNoLabel: string;
+      refLabel?: string;
+      lines: SuratJalanLine[];
+      includeQr: boolean;
+    }>
+  ) => {
+    const pad = compactPrint ? '3.5px 5px' : '7px 6px';
+    const marginMm = compactPrint ? '8mm' : '14mm';
+    const fontSize = compactPrint ? '9.5px' : '11px';
+
+    const renderedPages: string[] = [];
+    sections.forEach((sec) => {
+      const pages = paginateLines(sec.lines);
+      const secTotalQty = sec.lines.reduce((sum, l) => sum + (Number(l.qty) || 0), 0);
+      let runningIdx = 0;
+
+      pages.forEach((pageLines, pIdx) => {
+        const isFirst = pIdx === 0;
+        const isLast = pIdx === pages.length - 1;
+        const rowsHtml = buildRowsHtml(pageLines, runningIdx);
+        runningIdx += pageLines.length;
+
+        renderedPages.push(`<section class="sheet page-break">
+          <div class="header${compactPrint ? ' compact' : ''}">
+            <div>
+              <h1 class="title">SURAT JALAN</h1>
+              <div class="subtitle">Serah Terima &amp; Cek Fisik${
+                sec.refLabel ? ` · Ref: ${escapeHtml(sec.refLabel)}` : ''
+              }${data.eventName ? ` · ${escapeHtml(data.eventName)}` : ''}</div>
+            </div>
+            <div class="header-right">
+              <div class="doc-meta">
+                <div class="doc-no">${escapeHtml(sec.docNoLabel)}</div>
+                <div>Tgl: <strong>${escapeHtml(displayDate)}</strong> · Hal <strong>${pIdx + 1}/${pages.length}</strong></div>
+                ${data.resi ? `<div style="color:#1e40af;font-family:monospace;">Resi: ${escapeHtml(data.resi)}</div>` : ''}
+              </div>
+              ${
+                sec.includeQr && isFirst && qrDataUrl
+                  ? `<div class="qr-box"><img src="${qrDataUrl}" alt="QR" /><div class="qr-cap">${data.resi ? 'RESI' : 'DOK'}</div></div>`
+                  : ''
+              }
+            </div>
+          </div>
+
+          ${
+            isFirst
+              ? `<div class="info-grid${compactPrint ? ' compact' : ''}">
+                  <div class="info-box">
+                    <div class="info-label">Pengirim / Asal</div>
+                    <div class="info-main">${escapeHtml(effectiveSender)}</div>
+                    ${courierName.trim() ? `<div class="info-row">Kurir: <strong>${escapeHtml(courierName.trim())}</strong>${vehicleLabel.trim() ? ` (${escapeHtml(vehicleLabel.trim())})` : ''}</div>` : ''}
+                    ${data.distanceKm !== undefined ? `<div class="info-row">Jarak: ${escapeHtml(formatKm(data.distanceKm))} km</div>` : ''}
+                  </div>
+                  <div class="info-box">
+                    <div class="info-label">Penerima / Tujuan</div>
+                    <div class="info-main">${escapeHtml(effectiveRecipient)}</div>
+                    ${recipientAddress.trim() ? `<div class="info-row">${escapeHtml(recipientAddress.trim())}</div>` : ''}
+                    ${notes.trim() ? `<div class="info-row">Catatan: ${escapeHtml(notes.trim())}</div>` : ''}
+                  </div>
+                </div>`
+              : ''
+          }
+
+          <table>
+            <thead>
+              <tr>
+                <th class="c-center" style="width:24px;">No</th>
+                <th style="width:120px;">PLU / Barcode</th>
+                <th>Nama Barang</th>
+                <th class="c-right" style="width:62px;">Qty</th>
+                <th class="c-center" style="width:58px;">Fisik</th>
+                <th style="width:122px;">Cek Penerima</th>
+                <th style="width:92px;">Ket.</th>
+              </tr>
+            </thead>
+            <tbody>${rowsHtml}</tbody>
+            ${
+              isLast
+                ? `<tfoot>
+                    <tr>
+                      <td colspan="3" class="c-right">TOTAL (${sec.lines.length} SKU${mergeDuplicates ? ' tergabung' : ''})</td>
+                      <td class="c-right mono">${secTotalQty} pcs</td>
+                      <td class="c-center"><span class="write-line"></span></td>
+                      <td colspan="2" style="font-weight:500;font-size:8.5px;color:#475569;">Diisi saat cek fisik</td>
+                    </tr>
+                  </tfoot>`
+                : ''
+            }
+          </table>
+
+          ${
+            isLast
+              ? `${
+                  compactPrint
+                    ? ''
+                    : `<div class="verify-box">
+                        <div class="verify-title">Instruksi Pemeriksaan Fisik Penerima</div>
+                        <div>Hitung dan periksa kondisi seluruh barang bersama pengantar sebelum tanda tangan.</div>
+                      </div>`
+                }
+                <div class="sig-grid${compactPrint ? ' compact' : ''}">
+                  <div class="sig-col">
+                    <div class="sig-role">Pengirim</div>
+                    <div class="sig-space"></div>
+                    <div class="sig-name">( ${escapeHtml(effectiveSender)} )</div>
+                  </div>
+                  <div class="sig-col">
+                    <div class="sig-role">Transporter</div>
+                    <div class="sig-space"></div>
+                    <div class="sig-name">( ${escapeHtml(courierName.trim() || '................')} )</div>
+                  </div>
+                  <div class="sig-col">
+                    <div class="sig-role">Penerima</div>
+                    <div class="sig-space"></div>
+                    <div class="sig-name">( ${escapeHtml(effectiveRecipient)} )</div>
+                  </div>
+                </div>`
+              : `<div style="font-size:8.5px;color:#64748b;text-align:right;">Bersambung ke halaman ${pIdx + 2} / ${pages.length} →</div>`
+          }
+
+          <div class="footer-stamp">
+            <span>Dicetak: ${escapeHtml(
+              new Date().toLocaleString('id-ID', {
+                day: '2-digit',
+                month: 'short',
+                year: 'numeric',
+                hour: '2-digit',
+                minute: '2-digit',
+              })
+            )}</span>
+            <span>${escapeHtml(sec.docNoLabel)} · Hal ${pIdx + 1}/${pages.length}</span>
+          </div>
+        </section>`);
+      });
+    });
+
+    return `<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8" />
+  <title>${escapeHtml(docTitle)}</title>
+  <style>
+    @page { size: ${pageSizeCss}; margin: ${marginMm}; }
     * { box-sizing: border-box; }
     body {
       font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
       color: #0f172a;
       margin: 0;
       padding: 0;
-      font-size: 11px;
-      line-height: 1.45;
+      font-size: ${fontSize};
+      line-height: ${compactPrint ? '1.28' : '1.42'};
     }
-    .sheet {
-      width: 100%;
-    }
+    .sheet { width: 100%; }
+    .page-break { page-break-after: always; break-after: page; }
+    .page-break:last-child { page-break-after: auto; break-after: auto; }
     .header {
-      display: flex;
-      justify-content: space-between;
-      align-items: flex-start;
-      gap: 16px;
-      border-bottom: 2px solid #0f172a;
-      padding-bottom: 12px;
-      margin-bottom: 14px;
+      display: flex; justify-content: space-between; align-items: flex-start; gap: 12px;
+      border-bottom: 2px solid #0f172a; padding-bottom: 8px; margin-bottom: 10px;
     }
-    .title {
-      font-size: 20px;
-      font-weight: 800;
-      letter-spacing: 0.04em;
-      margin: 0;
-      color: #0f172a;
-    }
-    .subtitle {
-      font-size: 11px;
-      color: #475569;
-      margin-top: 2px;
-    }
-    .event-tag {
-      display: inline-block;
-      margin-top: 6px;
-      font-size: 10px;
-      font-weight: 600;
-      color: #1e3a8a;
-      border: 1px solid #bfdbfe;
-      background: #eff6ff;
-      padding: 2px 8px;
-      border-radius: 4px;
-    }
-    .header-right {
-      display: flex;
-      align-items: flex-start;
-      gap: 12px;
-      text-align: right;
-    }
-    .doc-meta {
-      font-size: 11px;
-    }
-    .doc-no {
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      font-size: 14px;
-      font-weight: 700;
-      color: #0f172a;
-    }
-    .qr-box {
-      border: 1px solid #cbd5e1;
-      border-radius: 6px;
-      padding: 4px;
-      text-align: center;
-      background: #ffffff;
-    }
-    .qr-box img {
-      width: 68px;
-      height: 68px;
-      display: block;
-    }
-    .qr-cap {
-      font-family: ui-monospace, monospace;
-      font-size: 8px;
-      color: #475569;
-      margin-top: 2px;
-    }
-    .info-grid {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 12px;
-      margin-bottom: 14px;
-    }
-    .info-box {
-      border: 1px solid #cbd5e1;
-      border-radius: 6px;
-      padding: 10px 12px;
-    }
-    .info-label {
-      font-size: 9px;
-      font-weight: 700;
-      text-transform: uppercase;
-      letter-spacing: 0.05em;
-      color: #64748b;
-      margin-bottom: 4px;
-    }
-    .info-main {
-      font-size: 12px;
-      font-weight: 700;
-      color: #0f172a;
-      margin-bottom: 4px;
-    }
-    .info-row {
-      font-size: 10.5px;
-      color: #334155;
-      margin-top: 2px;
-    }
-    table {
-      width: 100%;
-      border-collapse: collapse;
-      margin-bottom: 12px;
-    }
+    .header.compact { padding-bottom: 5px; margin-bottom: 7px; }
+    .title { font-size: ${compactPrint ? '15px' : '19px'}; font-weight: 800; letter-spacing: 0.04em; margin: 0; }
+    .subtitle { font-size: ${compactPrint ? '9px' : '10.5px'}; color: #475569; margin-top: 1px; }
+    .header-right { display: flex; align-items: flex-start; gap: 8px; text-align: right; }
+    .doc-meta { font-size: ${compactPrint ? '9px' : '10.5px'}; }
+    .doc-no { font-family: ui-monospace, monospace; font-size: ${compactPrint ? '12px' : '14px'}; font-weight: 700; }
+    .qr-box { border: 1px solid #cbd5e1; border-radius: 4px; padding: 2px; text-align: center; background: #fff; }
+    .qr-box img { width: ${compactPrint ? '42px' : '62px'}; height: ${compactPrint ? '42px' : '62px'}; display: block; }
+    .qr-cap { font-family: monospace; font-size: 7px; color: #475569; }
+    .info-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 10px; }
+    .info-grid.compact { margin-bottom: 7px; gap: 6px; }
+    .info-box { border: 1px solid #cbd5e1; border-radius: 4px; padding: ${compactPrint ? '5px 8px' : '8px 10px'}; }
+    .info-label { font-size: 8px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: #64748b; }
+    .info-main { font-size: ${compactPrint ? '10.5px' : '12px'}; font-weight: 700; }
+    .info-row { font-size: ${compactPrint ? '9px' : '10px'}; color: #334155; }
+    table { width: 100%; border-collapse: collapse; margin-bottom: ${compactPrint ? '6px' : '12px'}; }
+    thead { display: table-header-group; }
+    tr { page-break-inside: avoid; }
     th {
-      background: #f1f5f9;
-      color: #0f172a;
-      font-weight: 700;
-      font-size: 10px;
-      text-transform: uppercase;
-      letter-spacing: 0.03em;
-      border: 1px solid #94a3b8;
-      padding: 7px 6px;
-      text-align: left;
+      background: #f1f5f9; color: #0f172a; font-weight: 700; font-size: ${compactPrint ? '8.5px' : '9.5px'};
+      text-transform: uppercase; border: 1px solid #94a3b8; padding: ${pad}; text-align: left;
     }
-    td {
-      border: 1px solid #cbd5e1;
-      padding: 7px 6px;
-      vertical-align: top;
-      font-size: 10.5px;
-    }
-    tfoot td {
-      background: #f8fafc;
-      font-weight: 700;
-      border-top: 1.5px solid #64748b;
-    }
+    td { border: 1px solid #cbd5e1; padding: ${pad}; vertical-align: top; font-size: ${compactPrint ? '9px' : '10px'}; }
+    tfoot td { background: #f8fafc; font-weight: 700; border-top: 1.5px solid #64748b; }
     .c-center { text-align: center; }
     .c-right { text-align: right; }
-    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10px; }
+    .mono { font-family: ui-monospace, monospace; font-size: ${compactPrint ? '8.5px' : '9.5px'}; }
     .strong { font-weight: 700; }
     .item-name { font-weight: 600; color: #0f172a; }
-    .item-sub { font-size: 9.5px; color: #64748b; font-family: ui-monospace, monospace; margin-top: 1px; }
-    .write-line {
-      display: inline-block;
-      width: 44px;
-      border-bottom: 1px solid #475569;
-      height: 14px;
-    }
-    .check-cell {
-      white-space: nowrap;
-      font-size: 9.5px;
-      color: #334155;
-    }
-    .chk {
-      display: inline-flex;
-      align-items: center;
-      gap: 3px;
-      margin-right: 6px;
-    }
-    .box {
-      display: inline-block;
-      width: 10px;
-      height: 10px;
-      border: 1px solid #334155;
-      border-radius: 1px;
-    }
-    .note-cell {
-      min-width: 90px;
-      color: #475569;
-      font-size: 10px;
-    }
-    .verify-box {
-      border: 1px dashed #94a3b8;
-      background: #f8fafc;
-      border-radius: 6px;
-      padding: 9px 12px;
-      margin-bottom: 18px;
-      font-size: 10px;
-      color: #334155;
-    }
-    .verify-title {
-      font-weight: 700;
-      color: #0f172a;
-      margin-bottom: 3px;
-    }
-    .receiver-lines {
-      margin-top: 8px;
-    }
-    .receiver-line {
-      border-bottom: 1px dotted #94a3b8;
-      height: 18px;
-    }
-    .sig-grid {
-      display: grid;
-      grid-template-columns: 1fr 1fr 1fr;
-      gap: 16px;
-      margin-top: 10px;
-      page-break-inside: avoid;
-    }
-    .sig-col {
-      border: 1px solid #cbd5e1;
-      border-radius: 6px;
-      padding: 10px;
-      text-align: center;
-    }
-    .sig-role {
-      font-size: 10px;
-      font-weight: 700;
-      color: #0f172a;
-    }
-    .sig-sub {
-      font-size: 9px;
-      color: #64748b;
-      margin-top: 1px;
-    }
-    .sig-space {
-      height: 54px;
-    }
-    .sig-name {
-      border-top: 1px solid #64748b;
-      padding-top: 4px;
-      font-size: 10px;
-      font-weight: 600;
-      color: #0f172a;
-    }
-    .sig-date {
-      font-size: 9px;
-      color: #64748b;
-      margin-top: 3px;
-    }
-    .footer-stamp {
-      margin-top: 12px;
-      font-size: 9px;
-      color: #64748b;
-      display: flex;
-      justify-content: space-between;
-    }
+    .item-sub { font-size: 8px; color: #64748b; font-family: monospace; }
+    .write-line { display: inline-block; width: 38px; border-bottom: 1px solid #475569; height: 11px; }
+    .check-cell { white-space: nowrap; font-size: ${compactPrint ? '8px' : '9px'}; color: #334155; }
+    .chk { display: inline-flex; align-items: center; gap: 2px; margin-right: 4px; }
+    .box { display: inline-block; width: 8px; height: 8px; border: 1px solid #334155; border-radius: 1px; }
+    .note-cell { color: #475569; font-size: 8.5px; }
+    .verify-box { border: 1px dashed #94a3b8; background: #f8fafc; border-radius: 4px; padding: 7px 10px; margin-bottom: 10px; font-size: 9.5px; }
+    .verify-title { font-weight: 700; margin-bottom: 2px; }
+    .sig-grid { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 10px; margin-top: 8px; page-break-inside: avoid; }
+    .sig-grid.compact { gap: 8px; margin-top: 6px; }
+    .sig-col { border: 1px solid #cbd5e1; border-radius: 4px; padding: ${compactPrint ? '5px' : '8px'}; text-align: center; }
+    .sig-role { font-size: 9px; font-weight: 700; }
+    .sig-space { height: ${compactPrint ? '30px' : '48px'}; }
+    .sig-name { border-top: 1px solid #64748b; padding-top: 3px; font-size: 9px; font-weight: 600; }
+    .footer-stamp { margin-top: ${compactPrint ? '5px' : '10px'}; font-size: 8px; color: #64748b; display: flex; justify-content: space-between; }
   </style>
 </head>
-<body>
-  <div class="sheet">
-    <div class="header">
-      <div>
-        <h1 class="title">SURAT JALAN</h1>
-        <div class="subtitle">Dokumen Serah Terima &amp; Pemeriksaan Fisik Barang</div>
-        ${data.eventName ? `<div class="event-tag">Event: ${escapeHtml(data.eventName)}</div>` : ''}
-      </div>
-      <div class="header-right">
-        <div class="doc-meta">
-          <div style="font-size:9px;color:#64748b;text-transform:uppercase;font-weight:700;">Nomor Dokumen</div>
-          <div class="doc-no">${escapeHtml(effectiveDocNo)}</div>
-          <div style="margin-top:4px;color:#334155;">Tanggal: <strong>${escapeHtml(displayDate)}</strong></div>
-          ${data.dateLabel ? `<div style="color:#475569;">Slot OUT: ${escapeHtml(data.dateLabel)}</div>` : ''}
-          ${data.resi ? `<div style="color:#1e40af;font-family:monospace;margin-top:2px;">Resi: ${escapeHtml(data.resi)}</div>` : ''}
-        </div>
-        ${
-          qrDataUrl
-            ? `<div class="qr-box">
-                <img src="${qrDataUrl}" alt="QR ${escapeHtml(qrPayload)}" />
-                <div class="qr-cap">${data.resi ? 'SCAN RESI' : 'QR DOKUMEN'}</div>
-              </div>`
-            : ''
-        }
-      </div>
-    </div>
-
-    <div class="info-grid">
-      <div class="info-box">
-        <div class="info-label">Pengirim / Asal Barang</div>
-        <div class="info-main">${escapeHtml(effectiveSender)}</div>
-        ${senderAddress.trim() ? `<div class="info-row">${escapeHtml(senderAddress.trim())}</div>` : ''}
-        ${
-          courierName.trim()
-            ? `<div class="info-row"><strong>Transporter / Pengantar:</strong> ${escapeHtml(
-                courierName.trim()
-              )}${vehicleLabel.trim() ? ` (${escapeHtml(vehicleLabel.trim())})` : ''}</div>`
-            : ''
-        }
-        ${
-          data.distanceKm !== undefined
-            ? `<div class="info-row"><strong>Estimasi Jarak:</strong> ${escapeHtml(
-                formatKm(data.distanceKm)
-              )} km</div>`
-            : ''
-        }
-      </div>
-
-      <div class="info-box">
-        <div class="info-label">Penerima / Tujuan</div>
-        <div class="info-main">${escapeHtml(effectiveRecipient)}</div>
-        ${
-          recipientAddress.trim()
-            ? `<div class="info-row">${escapeHtml(recipientAddress.trim())}</div>`
-            : ''
-        }
-        ${
-          notes.trim()
-            ? `<div class="info-row"><strong>Catatan:</strong> ${escapeHtml(notes.trim())}</div>`
-            : ''
-        }
-      </div>
-    </div>
-
-    <table>
-      <thead>
-        <tr>
-          <th class="c-center" style="width:28px;">No</th>
-          <th style="width:130px;">PLU / Barcode</th>
-          <th>Nama Barang</th>
-          <th class="c-right" style="width:72px;">Qty Kirim</th>
-          <th class="c-center" style="width:68px;">Qty Fisik</th>
-          <th style="width:138px;">Cek Fisik Penerima</th>
-          <th style="width:110px;">Keterangan</th>
-        </tr>
-      </thead>
-      <tbody>
-        ${rowsHtml}
-      </tbody>
-      <tfoot>
-        <tr>
-          <td colspan="3" class="c-right">TOTAL (${visibleLines.length} SKU)</td>
-          <td class="c-right mono">${totalQty} pcs</td>
-          <td class="c-center"><span class="write-line"></span></td>
-          <td colspan="2" style="font-weight:500;font-size:9.5px;color:#475569;">
-            Diisi penerima saat cek fisik barang
-          </td>
-        </tr>
-      </tfoot>
-    </table>
-
-    <div class="verify-box">
-      <div class="verify-title">Instruksi Pemeriksaan Fisik Penerima</div>
-      <div>
-        Mohon hitung dan periksa kondisi fisik seluruh barang pada daftar di atas bersama pengantar
-        sebelum menandatangani dokumen ini. Beri tanda centang pada kolom <strong>Cek Fisik</strong>
-        serta tuliskan jumlah aktual di kolom <strong>Qty Fisik</strong> apabila terdapat selisih
-        atau kerusakan.
-      </div>
-      <div class="receiver-lines">
-        <div style="font-size:9.5px;color:#475569;margin-bottom:2px;">Catatan Penerima:</div>
-        <div class="receiver-line"></div>
-        <div class="receiver-line"></div>
-      </div>
-    </div>
-
-    <div class="sig-grid">
-      <div class="sig-col">
-        <div class="sig-role">Disiapkan / Pengirim</div>
-        <div class="sig-sub">Admin Gudang / Event</div>
-        <div class="sig-space"></div>
-        <div class="sig-name">( ${escapeHtml(effectiveSender)} )</div>
-        <div class="sig-date">Tgl: ${escapeHtml(displayDate)}</div>
-      </div>
-      <div class="sig-col">
-        <div class="sig-role">Pengantar / Transporter</div>
-        <div class="sig-sub">${escapeHtml(vehicleLabel.trim() || 'Kurir / Driver')}</div>
-        <div class="sig-space"></div>
-        <div class="sig-name">( ${escapeHtml(courierName.trim() || '................................')} )</div>
-        <div class="sig-date">Tgl: .... / .... / ........</div>
-      </div>
-      <div class="sig-col">
-        <div class="sig-role">Penerima Barang</div>
-        <div class="sig-sub">Sudah dicek fisik &amp; diterima</div>
-        <div class="sig-space"></div>
-        <div class="sig-name">( ${escapeHtml(effectiveRecipient)} )</div>
-        <div class="sig-date">Tgl &amp; Jam: .... / .... / ........</div>
-      </div>
-    </div>
-
-    <div class="footer-stamp">
-      <span>Dicetak: ${escapeHtml(
-        new Date().toLocaleString('id-ID', {
-          day: '2-digit',
-          month: 'short',
-          year: 'numeric',
-          hour: '2-digit',
-          minute: '2-digit',
-        })
-      )}</span>
-      <span>${
-        data.resi
-          ? `Pindai QR Resi (${escapeHtml(data.resi)}) untuk memperbarui status pengiriman otomatis`
-          : `Ref Dokumen: ${escapeHtml(effectiveDocNo)}`
-      }</span>
-    </div>
-  </div>
-</body>
+<body>${renderedPages.join('')}</body>
 </html>`;
+  };
 
-    doc.open();
-    doc.write(html);
-    doc.close();
-
-    setTimeout(() => {
-      iframe.contentWindow?.focus();
-      iframe.contentWindow?.print();
-      setTimeout(() => {
-        if (document.body.contains(iframe)) {
-          document.body.removeChild(iframe);
-        }
-      }, 1200);
-    }, 180);
+  const handlePrint = () => {
+    const sections = [
+      {
+        docNoLabel: effectiveDocNo,
+        refLabel: activeGroup?.referenceNo,
+        lines: visibleLines,
+        includeQr: true,
+      },
+    ];
+    const html = isThermalLayout
+      ? buildThermalDocumentHtml(`Surat Jalan ${effectiveDocNo}`, sections)
+      : buildPrintDocumentHtml(`Surat Jalan ${effectiveDocNo}`, sections);
+    printHtmlDocument(html);
   };
 
   return (
@@ -935,7 +921,9 @@ export const SuratJalanModal: React.FC<SuratJalanModalProps> = ({ data, onClose 
               className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-blue-700 rounded-lg hover:bg-blue-800 transition-colors"
             >
               <Printer className="w-3.5 h-3.5" />
-              {hasMultipleDocs && !activeGroup ? 'Cetak Gabungan' : 'Cetak / PDF'}
+              {isThermalLayout
+                ? `Cetak Thermal ${paperLayout === 'thermal-58' ? '58mm' : '80mm'}`
+                : 'Cetak / PDF (1 Dok)'}
             </button>
 
             <button
@@ -949,127 +937,160 @@ export const SuratJalanModal: React.FC<SuratJalanModalProps> = ({ data, onClose 
           </div>
         </div>
 
-        {/* Document Selector when shipment combines multiple Surat Jalan numbers */}
+        {/* Legacy multi-ref notice — defaults to 1 unified Surat Jalan */}
         {hasMultipleDocs && (
-          <div className="px-4 sm:px-5 py-2.5 bg-blue-50/70 border-b border-blue-200 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-[11px] font-medium text-blue-900 mr-1">
-                Dokumen dalam pengiriman ini:
+          <div className="px-4 sm:px-5 py-2 bg-blue-50/60 border-b border-blue-200 space-y-2 text-xs shrink-0">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[11px] text-blue-950">
+                <strong className="font-semibold">1 Nomor Surat Jalan aktif</strong> · Menggabungkan{' '}
+                {data.lines.length} SKU dari {docGroups.length} kode referensi lama ke{' '}
+                <span className="font-mono font-semibold">{effectiveDocNo}</span>.
               </span>
-              <button
-                type="button"
-                onClick={() => setActiveRefFilter('ALL')}
-                className={`px-2.5 py-1 text-[11px] font-medium rounded-md border transition-colors whitespace-nowrap ${
-                  activeRefFilter === 'ALL'
-                    ? 'bg-slate-900 text-white border-slate-900'
-                    : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
-                }`}
-              >
-                Semua ({data.lines.length} SKU)
-              </button>
-              {docGroups.map((g) => (
+              <div className="flex items-center gap-2">
                 <button
-                  key={g.referenceNo}
                   type="button"
-                  onClick={() => setActiveRefFilter(g.referenceNo)}
-                  className={`px-2.5 py-1 text-[11px] font-mono font-medium rounded-md border transition-colors whitespace-nowrap ${
-                    activeRefFilter === g.referenceNo
-                      ? 'bg-blue-700 text-white border-blue-700'
-                      : 'bg-white text-blue-900 border-blue-200 hover:bg-blue-100/60'
-                  }`}
+                  onClick={() => setShowLegacySplit((v) => !v)}
+                  className="text-[11px] font-medium text-blue-800 hover:underline whitespace-nowrap"
                 >
-                  {g.referenceNo} ({g.lines.length})
+                  {showLegacySplit ? 'Sembunyikan Opsi Pisah' : `Opsi Pisah (${docGroups.length})`}
                 </button>
-              ))}
+              </div>
             </div>
-            <button
-              type="button"
-              onClick={() => {
-                const pagesHtml = docGroups
-                  .map(
-                    (g, gIdx) => `<section style="${
-                      gIdx < docGroups.length - 1 ? 'page-break-after:always;break-after:page;' : ''
-                    }">
-                      <div style="display:flex;justify-content:space-between;align-items:flex-start;border-bottom:2px solid #0f172a;padding-bottom:10px;margin-bottom:14px;">
-                        <div>
-                          <div style="font-size:20px;font-weight:800;letter-spacing:.03em;color:#0f172a;">SURAT JALAN</div>
-                          <div style="font-size:11px;color:#475569;">Ref Asal: ${escapeHtml(g.referenceNo)}${
-                            data.eventName ? ` · Event: ${escapeHtml(data.eventName)}` : ''
-                          }</div>
-                        </div>
-                        <div style="text-align:right;font-size:11px;">
-                          <div style="font-family:monospace;font-size:13px;font-weight:700;">${escapeHtml(
-                            docNoOverrides[g.referenceNo]?.trim() || g.docNo
-                          )}</div>
-                          <div>Tanggal: ${escapeHtml(displayDate)}</div>
-                          ${data.resi ? `<div style="font-family:monospace;color:#1d4ed8;">Resi: ${escapeHtml(data.resi)}</div>` : ''}
-                        </div>
-                      </div>
-                      <div style="font-size:11px;margin-bottom:12px;display:flex;justify-content:space-between;gap:16px;">
-                        <div><strong>Pengirim:</strong> ${escapeHtml(effectiveSender)}<br/><strong>Pengantar:</strong> ${escapeHtml(
-                          courierName.trim() || '-'
-                        )}${vehicleLabel.trim() ? ` (${escapeHtml(vehicleLabel.trim())})` : ''}</div>
-                        <div style="text-align:right;"><strong>Penerima:</strong> ${escapeHtml(effectiveRecipient)}${
-                          recipientAddress.trim() ? `<br/>${escapeHtml(recipientAddress.trim())}` : ''
-                        }</div>
-                      </div>
-                      <table style="width:100%;border-collapse:collapse;font-size:11px;">
-                        <thead>
-                          <tr style="background:#f1f5f9;">
-                            <th style="border:1px solid #cbd5e1;padding:6px;width:28px;">No</th>
-                            <th style="border:1px solid #cbd5e1;padding:6px;text-align:left;width:130px;">PLU / Barcode</th>
-                            <th style="border:1px solid #cbd5e1;padding:6px;text-align:left;">Nama Barang</th>
-                            <th style="border:1px solid #cbd5e1;padding:6px;text-align:right;width:72px;">Qty</th>
-                            <th style="border:1px solid #cbd5e1;padding:6px;text-align:center;width:72px;">Fisik</th>
-                            <th style="border:1px solid #cbd5e1;padding:6px;text-align:left;width:110px;">Cek</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          ${g.lines
-                            .map(
-                              (line, idx) => `<tr>
-                                <td style="border:1px solid #cbd5e1;padding:6px;text-align:center;">${idx + 1}</td>
-                                <td style="border:1px solid #cbd5e1;padding:6px;font-family:monospace;font-size:10px;">${escapeHtml(
-                                  [line.plu && line.plu !== '-' ? `PLU ${line.plu}` : null, line.barcode && line.barcode !== '-' ? line.barcode : null]
-                                    .filter(Boolean)
-                                    .join(' / ') || '-'
-                                )}</td>
-                                <td style="border:1px solid #cbd5e1;padding:6px;font-weight:600;">${escapeHtml(line.namaBarang)}</td>
-                                <td style="border:1px solid #cbd5e1;padding:6px;text-align:right;font-family:monospace;">${line.qty} pcs</td>
-                                <td style="border:1px solid #cbd5e1;padding:6px;"></td>
-                                <td style="border:1px solid #cbd5e1;padding:6px;font-size:10px;">☐ Sesuai ☐ Kurang</td>
-                              </tr>`
-                            )
-                            .join('')}
-                        </tbody>
-                        <tfoot>
-                          <tr style="background:#f8fafc;font-weight:700;">
-                            <td colspan="3" style="border:1px solid #cbd5e1;padding:6px;text-align:right;">TOTAL (${g.lines.length} SKU)</td>
-                            <td style="border:1px solid #cbd5e1;padding:6px;text-align:right;font-family:monospace;">${g.totalQty} pcs</td>
-                            <td colspan="2" style="border:1px solid #cbd5e1;padding:6px;font-weight:400;font-size:10px;color:#475569;">Dokumen ${gIdx + 1} dari ${docGroups.length}</td>
-                          </tr>
-                        </tfoot>
-                      </table>
-                      <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:16px;margin-top:28px;text-align:center;font-size:10.5px;">
-                        <div><div>Pengirim</div><div style="height:48px;"></div><div>( ${escapeHtml(effectiveSender)} )</div></div>
-                        <div><div>Transporter</div><div style="height:48px;"></div><div>( ${escapeHtml(courierName.trim() || '................')} )</div></div>
-                        <div><div>Penerima</div><div style="height:48px;"></div><div>( ${escapeHtml(effectiveRecipient)} )</div></div>
-                      </div>
-                    </section>`
-                  )
-                  .join('');
-
-                printHtmlDocument(
-                  `<!doctype html><html lang="id"><head><meta charset="utf-8"/><title>Surat Jalan Terpisah (${docGroups.length} Dokumen)</title><style>@page{size:A4 portrait;margin:14mm;}*{box-sizing:border-box;}body{font-family:system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;color:#0f172a;margin:0;}</style></head><body>${pagesHtml}</body></html>`
-                );
-              }}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium text-blue-900 bg-white border border-blue-300 rounded-md hover:bg-blue-100/70 transition-colors whitespace-nowrap"
-            >
-              <Printer className="w-3.5 h-3.5" />
-              Cetak Semua Terpisah ({docGroups.length})
-            </button>
+            {showLegacySplit && (
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-blue-200/70">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setActiveRefFilter('ALL')}
+                    className={`px-2.5 py-1 text-[11px] font-medium rounded-md border transition-colors whitespace-nowrap ${
+                      activeRefFilter === 'ALL'
+                        ? 'bg-slate-900 text-white border-slate-900'
+                        : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                    }`}
+                  >
+                    1 Dokumen Gabungan ({data.lines.length} SKU)
+                  </button>
+                  {docGroups.map((g) => (
+                    <button
+                      key={g.referenceNo}
+                      type="button"
+                      onClick={() => setActiveRefFilter(g.referenceNo)}
+                      className={`px-2.5 py-1 text-[11px] font-mono font-medium rounded-md border transition-colors whitespace-nowrap ${
+                        activeRefFilter === g.referenceNo
+                          ? 'bg-blue-700 text-white border-blue-700'
+                          : 'bg-white text-blue-900 border-blue-200 hover:bg-blue-100/60'
+                      }`}
+                    >
+                      {g.referenceNo} ({g.lines.length})
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const sections = docGroups.map((g) => ({
+                      docNoLabel: docNoOverrides[g.referenceNo]?.trim() || g.docNo,
+                      refLabel: g.referenceNo,
+                      lines: consolidateLines(g.lines),
+                      includeQr: true,
+                    }));
+                    const html = isThermalLayout
+                      ? buildThermalDocumentHtml(
+                          `Surat Jalan Terpisah (${docGroups.length} Dokumen)`,
+                          sections
+                        )
+                      : buildPrintDocumentHtml(
+                          `Surat Jalan Terpisah (${docGroups.length} Dokumen)`,
+                          sections
+                        );
+                    printHtmlDocument(html);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium text-blue-900 bg-white border border-blue-300 rounded-md hover:bg-blue-100/70 transition-colors whitespace-nowrap"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  Cetak Terpisah ({docGroups.length})
+                </button>
+              </div>
+            )}
           </div>
         )}
+
+        {/* Paper-saving print options bar */}
+        <div className="px-4 sm:px-5 py-2 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-[11px] shrink-0">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <label className="inline-flex items-center gap-1.5 font-medium text-slate-700 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={mergeDuplicates}
+                onChange={(e) => setMergeDuplicates(e.target.checked)}
+                className="rounded border-slate-300 text-blue-700 focus:ring-blue-600"
+              />
+              Gabung SKU/PLU sama
+            </label>
+
+            {!isThermalLayout && (
+              <>
+                <label className="inline-flex items-center gap-1.5 font-medium text-slate-700 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={compactPrint}
+                    onChange={(e) => setCompactPrint(e.target.checked)}
+                    className="rounded border-slate-300 text-blue-700 focus:ring-blue-600"
+                  />
+                  Hemat kertas (padat)
+                </label>
+
+                <label className="inline-flex items-center gap-1.5 text-slate-600">
+                  <span>Per hal:</span>
+                  <select
+                    value={itemsPerPage}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setItemsPerPage(val === 'AUTO' ? 'AUTO' : (Number(val) as 10 | 15 | 20));
+                    }}
+                    className="px-2 py-0.5 bg-white border border-slate-300 rounded text-[11px] font-medium text-slate-800 focus:outline-none focus:border-blue-600"
+                  >
+                    <option value={10}>10 SKU / hal</option>
+                    <option value={15}>15 SKU / hal</option>
+                    <option value={20}>20 SKU / hal</option>
+                    <option value="AUTO">Otomatis padat</option>
+                  </select>
+                </label>
+              </>
+            )}
+
+            <label className="inline-flex items-center gap-1.5 text-slate-600">
+              <span>Kertas:</span>
+              <select
+                value={paperLayout}
+                onChange={(e) =>
+                  setPaperLayout(
+                    e.target.value as
+                      | 'a4-portrait'
+                      | 'a4-landscape'
+                      | 'a5-landscape'
+                      | 'thermal-58'
+                      | 'thermal-80'
+                  )
+                }
+                className="px-2 py-0.5 bg-white border border-slate-300 rounded text-[11px] font-medium text-slate-800 focus:outline-none focus:border-blue-600"
+              >
+                <option value="a4-portrait">A4 Tegak</option>
+                <option value="a4-landscape">A4 Mendatar</option>
+                <option value="a5-landscape">A5 (½ A4)</option>
+                <option value="thermal-58">Thermal 58mm</option>
+                <option value="thermal-80">Thermal 80mm</option>
+              </select>
+            </label>
+          </div>
+
+          <span className="font-mono text-slate-600 whitespace-nowrap">
+            {visibleLines.length} SKU ·{' '}
+            {isThermalLayout
+              ? `1 struk (${paperLayout === 'thermal-58' ? '58mm' : '80mm'})`
+              : `Est. ${estimatedPageCount} hal`}
+          </span>
+        </div>
 
         {/* Optional Quick-Edit Metadata Drawer */}
         {showEditFields && (
@@ -1202,7 +1223,15 @@ export const SuratJalanModal: React.FC<SuratJalanModalProps> = ({ data, onClose 
 
         {/* Document Paper Preview */}
         <div className="flex-1 overflow-y-auto bg-slate-100 p-4 sm:p-6">
-          <div className="max-w-[794px] mx-auto bg-white border border-slate-300 rounded-lg shadow-sm p-5 sm:p-8 space-y-5 text-slate-900">
+          <div
+            className={`mx-auto bg-white border border-slate-300 rounded-lg shadow-sm space-y-5 text-slate-900 transition-all ${
+              paperLayout === 'thermal-58'
+                ? 'max-w-[290px] p-4 font-mono text-[11px]'
+                : paperLayout === 'thermal-80'
+                ? 'max-w-[360px] p-4 font-mono text-xs'
+                : 'max-w-[794px] p-5 sm:p-8'
+            }`}
+          >
             {/* Document Header */}
             <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 border-b-2 border-slate-900 pb-4">
               <div>
@@ -1458,6 +1487,28 @@ export const SuratJalanModal: React.FC<SuratJalanModalProps> = ({ data, onClose 
                 </div>
               </div>
             </div>
+
+            {data.podPhotoDataUrl && (
+              <div className="border border-slate-200 rounded-lg p-3 bg-slate-50 flex flex-col sm:flex-row items-start sm:items-center gap-3">
+                <img
+                  src={data.podPhotoDataUrl}
+                  alt="Foto bukti serah terima"
+                  className="w-28 h-20 object-cover rounded-md border border-slate-300 bg-white shrink-0"
+                />
+                <div className="text-[11px] text-slate-700 space-y-0.5 min-w-0">
+                  <div className="font-semibold text-slate-900">Foto Bukti Serah Terima (POD)</div>
+                  {data.podPhotoCaption && <div>{data.podPhotoCaption}</div>}
+                  <div className="text-slate-500 font-mono text-[10px]">
+                    {[
+                      data.podPhotoTakenBy ? `Oleh: ${data.podPhotoTakenBy}` : '',
+                      data.podPhotoTakenAt ? formatDateId(data.podPhotoTakenAt) : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
         </div>
       </div>

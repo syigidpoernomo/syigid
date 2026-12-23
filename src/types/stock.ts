@@ -114,7 +114,11 @@ export type ShipmentStatus = 'DISIAPKAN' | 'DALAM_PERJALANAN' | 'TIBA_TUJUAN' | 
 
 export type ShipmentDestinationType = 'STORAGE_EVENT' | 'STORAGE_BOOTH' | 'LAINNYA';
 
-export type TransporterTaskType = 'KIRIM_BARANG' | 'AMBIL_BARANG' | 'ANTAR_ORANG';
+export type TransporterTaskType =
+  | 'KIRIM_BARANG'
+  | 'KIRIM_NON_STOK'
+  | 'AMBIL_BARANG'
+  | 'ANTAR_ORANG';
 
 export interface TrackingLog {
   id: string;
@@ -178,6 +182,10 @@ export interface CourierShipment {
   logs: TrackingLog[];
   eventReceipt?: ShipmentEventReceipt;
   eventStockCredited?: boolean;
+  podPhotoDataUrl?: string;
+  podPhotoCaption?: string;
+  podPhotoTakenAt?: string;
+  podPhotoTakenBy?: string;
 }
 
 export interface SheetConnection {
