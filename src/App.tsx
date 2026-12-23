@@ -6540,7 +6540,7 @@ function AppStoreCore({
                     )}
                   </button>
                 )}
-                {!isAdminAccount && accessibleStores.length > 1 && (
+                {!isAdminAccount && (
                   <button
                     type="button"
                     onClick={onOpenStorePicker}
@@ -7316,10 +7316,20 @@ export default function App() {
         (userProfile?.isActive === true && userProfile?.role === 'SUPER_ADMIN'))
   );
 
+  const prevAuthUidRef = React.useRef<string | null>(null);
+
   // Real-time Firebase Auth & Own User Profile listener
   useEffect(() => {
     let unsubProfile: (() => void) | null = null;
     const unsubAuth = onAuthStateChanged(auth, (user) => {
+      const nextUid = user?.uid || null;
+      if (prevAuthUidRef.current !== null && prevAuthUidRef.current !== nextUid) {
+        setActiveStoreId(null);
+        setStoredActiveStoreId(null);
+        setStaffPickerOpen(false);
+        setAdminLobbyEditorOpen(false);
+      }
+      prevAuthUidRef.current = nextUid;
       setFirebaseUser(user);
       setAuthReady(true);
       if (unsubProfile) {
@@ -7333,6 +7343,8 @@ export default function App() {
         setJoinRequests([]);
         setCloudUsersForHub([]);
         setCloudLocationsForHub([]);
+        setActiveStoreId(null);
+        setStoredActiveStoreId(null);
         setAdminLobbyEditorOpen(false);
         setStaffPickerOpen(false);
         return;
@@ -7521,17 +7533,15 @@ export default function App() {
     [accessibleStores]
   );
 
-  // If staff has exactly 1 active assigned store, enter automatically unless they clicked switch
+  // Require explicit store selection or matching Store Code before entering a store workspace
   const resolvedActiveStore = useMemo<StoreWorkspace | null>(() => {
+    if (staffPickerOpen) return null;
     if (activeStoreId) {
       const exact = accessibleStores.find((s) => s.id === activeStoreId);
       if (exact) return exact;
     }
-    if (!isAdminAccount && storesLoaded && !staffPickerOpen && activeAccessibleStores.length === 1) {
-      return activeAccessibleStores[0];
-    }
     return null;
-  }, [activeStoreId, accessibleStores, isAdminAccount, storesLoaded, staffPickerOpen, activeAccessibleStores]);
+  }, [activeStoreId, accessibleStores, staffPickerOpen]);
 
   // Auto-enter store matched by pendingStoreCodeHint right after login
   useEffect(() => {
