@@ -1101,6 +1101,126 @@
         "accentColor", "pageBgColor", "cardBgColor", "textColor", "mutedTextColor",
         "headingFont", "bodyFont", "orgScope", "updatedByUid", "clientUpdatedAt", "updatedAt"
       ]
+    },
+    "PublicLoginConfig": {
+      "title": "PublicLoginConfig",
+      "description": "Public zero-PII login screen branding configuration (texts, labels, and colors) readable before login and editable strictly by Admin / Super Admin / Owner.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "const": "login" },
+        "brandName": { "type": "string", "maxLength": 40 },
+        "heroTitle": { "type": "string", "maxLength": 90 },
+        "heroSubtitle": { "type": "string", "maxLength": 280 },
+        "highlight1Title": { "type": "string", "maxLength": 60 },
+        "highlight1Desc": { "type": "string", "maxLength": 180 },
+        "highlight2Title": { "type": "string", "maxLength": 60 },
+        "highlight2Desc": { "type": "string", "maxLength": 180 },
+        "formTitle": { "type": "string", "maxLength": 60 },
+        "formSubtitle": { "type": "string", "maxLength": 200 },
+        "codeLabel": { "type": "string", "maxLength": 60 },
+        "codePlaceholder": { "type": "string", "maxLength": 60 },
+        "buttonLabel": { "type": "string", "maxLength": 40 },
+        "footerNote": { "type": "string", "maxLength": 240 },
+        "panelBgColor": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" },
+        "pageBgColor": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" },
+        "accentColor": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" },
+        "orgScope": { "type": "string", "const": "kartustok-internal" },
+        "updatedByUid": { "type": "string" },
+        "clientUpdatedAt": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "brandName", "heroTitle", "heroSubtitle",
+        "highlight1Title", "highlight1Desc", "highlight2Title", "highlight2Desc",
+        "formTitle", "formSubtitle", "codeLabel", "codePlaceholder",
+        "buttonLabel", "footerNote",
+        "panelBgColor", "pageBgColor", "accentColor",
+        "orgScope", "updatedByUid", "clientUpdatedAt", "updatedAt"
+      ]
+    },
+    "StoreWorkspace": {
+      "title": "StoreWorkspace",
+      "description": "Equal isolated store workspace managed by Admin and accessed by assigned staff via Google Login + Store Code.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^store-[a-z0-9\\-]+$" },
+        "code": { "type": "string", "pattern": "^[A-Z0-9\\-]+$", "minLength": 2, "maxLength": 24 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "city": { "type": "string", "maxLength": 80 },
+        "accentColor": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" },
+        "status": { "type": "string", "enum": ["ACTIVE", "ARCHIVED"] },
+        "storageMode": { "type": "string", "enum": ["legacy", "scoped"] },
+        "allowedEmails": { "type": "array", "maxItems": 60 },
+        "skuCount": { "type": "number" },
+        "shipmentCount": { "type": "number" },
+        "saleCount": { "type": "number" },
+        "notes": { "type": "string", "maxLength": 300 },
+        "orgScope": { "type": "string", "const": "kartustok-internal" },
+        "createdByUid": { "type": "string" },
+        "updatedByUid": { "type": "string" },
+        "clientUpdatedAt": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "code", "name", "city", "accentColor", "status", "storageMode",
+        "allowedEmails", "skuCount", "shipmentCount", "saleCount", "notes",
+        "orgScope", "createdByUid", "updatedByUid", "clientUpdatedAt", "updatedAt"
+      ]
+    },
+    "StoreCodeLookup": {
+      "title": "StoreCodeLookup",
+      "description": "Zero-PII store code directory document allowing signed-in users to look up an exact store code (get only, never list).",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "pattern": "^[A-Z0-9\\-]+$", "minLength": 2, "maxLength": 24 },
+        "storeId": { "type": "string", "pattern": "^store-[a-z0-9\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "status": { "type": "string", "enum": ["ACTIVE", "ARCHIVED"] },
+        "orgScope": { "type": "string", "const": "kartustok-internal" },
+        "updatedByUid": { "type": "string" },
+        "clientUpdatedAt": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "storeId", "name", "status", "orgScope", "updatedByUid", "clientUpdatedAt", "updatedAt"]
+    },
+    "StoreWorkspaceState": {
+      "title": "StoreWorkspaceState",
+      "description": "Isolated module state JSON snapshot (stock, ops, shipments, meta) strictly scoped to one store workspace.",
+      "type": "object",
+      "properties": {
+        "storeId": { "type": "string", "pattern": "^store-[a-z0-9\\-]+$" },
+        "stateId": { "type": "string", "enum": ["stock", "ops", "shipments", "meta"] },
+        "payloadJson": { "type": "string", "maxLength": 800000 },
+        "version": { "type": "number" },
+        "orgScope": { "type": "string", "const": "kartustok-internal" },
+        "updatedByUid": { "type": "string" },
+        "clientUpdatedAt": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["storeId", "stateId", "payloadJson", "version", "orgScope", "updatedByUid", "clientUpdatedAt", "updatedAt"]
+    },
+    "StoreJoinRequest": {
+      "title": "StoreJoinRequest",
+      "description": "Access request submitted by a Google-authenticated user using an exact Store Code for Admin approval.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "uid": { "type": "string" },
+        "email": { "type": "string", "maxLength": 120 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "storeId": { "type": "string", "pattern": "^store-[a-z0-9\\-]+$" },
+        "storeCode": { "type": "string", "pattern": "^[A-Z0-9\\-]+$", "minLength": 2, "maxLength": 24 },
+        "storeName": { "type": "string", "maxLength": 80 },
+        "note": { "type": "string", "maxLength": 200 },
+        "status": { "type": "string", "enum": ["PENDING", "APPROVED", "REJECTED"] },
+        "orgScope": { "type": "string", "const": "kartustok-internal" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "uid", "email", "displayName", "storeId", "storeCode", "storeName",
+        "note", "status", "orgScope", "createdAt", "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -1163,6 +1283,22 @@
     "/publicConfig/{configId}": {
       "schema": { "$ref": "#/entities/PublicLobbyConfig" },
       "description": "Public zero-PII Lobby appearance readable on all devices before login; writable strictly by Admin/Super Admin/Owner."
+    },
+    "/stores/{storeId}": {
+      "schema": { "$ref": "#/entities/StoreWorkspace" },
+      "description": "Equal isolated store workspaces managed by Admin and accessible strictly by assigned emails or Admin."
+    },
+    "/stores/{storeId}/state/{stateId}": {
+      "schema": { "$ref": "#/entities/StoreWorkspaceState" },
+      "description": "Isolated module state JSON blobs (stock, ops, shipments, meta) strictly scoped per store."
+    },
+    "/storeCodes/{code}": {
+      "schema": { "$ref": "#/entities/StoreCodeLookup" },
+      "description": "Zero-PII store code lookup directory (exact get only by verified signed-in users, list disabled)."
+    },
+    "/storeJoinRequests/{reqId}": {
+      "schema": { "$ref": "#/entities/StoreJoinRequest" },
+      "description": "Join requests submitted after entering a valid Store Code, reviewed and approved by Admin."
     }
   }
 }

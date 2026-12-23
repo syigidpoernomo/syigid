@@ -232,6 +232,7 @@ export interface RolePermissionsConfig {
   confirmBoothReceipt: boolean;
   manageBoothSkus: boolean;
   whitewashEvent?: boolean;
+  activityLog?: boolean;
   manageRoles: boolean;
 }
 
@@ -514,6 +515,7 @@ export const DEFAULT_ROLE_CONFIGS: RoleConfigMap = {
       confirmBoothReceipt: true,
       manageBoothSkus: true,
       whitewashEvent: true,
+      activityLog: true,
       manageRoles: true,
     },
   },
@@ -537,6 +539,7 @@ export const DEFAULT_ROLE_CONFIGS: RoleConfigMap = {
       confirmEventReceipt: true,
       confirmBoothReceipt: true,
       manageBoothSkus: true,
+      activityLog: false,
       manageRoles: false,
     },
   },
@@ -560,6 +563,7 @@ export const DEFAULT_ROLE_CONFIGS: RoleConfigMap = {
       confirmEventReceipt: false,
       confirmBoothReceipt: false,
       manageBoothSkus: true,
+      activityLog: false,
       manageRoles: false,
     },
   },
@@ -583,6 +587,7 @@ export const DEFAULT_ROLE_CONFIGS: RoleConfigMap = {
       confirmEventReceipt: true,
       confirmBoothReceipt: true,
       manageBoothSkus: true,
+      activityLog: false,
       manageRoles: false,
     },
   },
@@ -606,6 +611,7 @@ export const DEFAULT_ROLE_CONFIGS: RoleConfigMap = {
       confirmEventReceipt: false,
       confirmBoothReceipt: true,
       manageBoothSkus: false,
+      activityLog: false,
       manageRoles: false,
     },
   },
@@ -629,6 +635,7 @@ export const DEFAULT_ROLE_CONFIGS: RoleConfigMap = {
       confirmEventReceipt: false,
       confirmBoothReceipt: false,
       manageBoothSkus: false,
+      activityLog: false,
       manageRoles: false,
     },
   },
@@ -651,6 +658,7 @@ export const DEFAULT_ROLE_CONFIGS: RoleConfigMap = {
       confirmEventReceipt: false,
       confirmBoothReceipt: false,
       manageBoothSkus: false,
+      activityLog: false,
       manageRoles: false,
     },
   },
@@ -669,6 +677,7 @@ export function mergeRoleConfigs(
     };
     if (role === 'SUPER_ADMIN') {
       perms.manageRoles = true;
+      perms.activityLog = true;
     } else {
       perms.manageRoles = false;
     }
@@ -689,6 +698,7 @@ export function mergeRoleConfigs(
       perms.confirmBoothReceipt = false;
       perms.manageBoothSkus = false;
       perms.whitewashEvent = false;
+      perms.activityLog = false;
     }
     const canBeDeleted = role !== 'SUPER_ADMIN' && role !== 'PENDING';
     result[role] = {

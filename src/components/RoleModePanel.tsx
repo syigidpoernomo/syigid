@@ -98,6 +98,7 @@ const MENU_CHECKBOX_ITEMS: Array<{
   { key: 'jastiper', label: 'Jastiper' },
   { key: 'outbound', label: 'Barang Keluar' },
   { key: 'transporter', label: 'Pengiriman' },
+  { key: 'activityLog', label: 'Log Aktivitas' },
 ];
 
 const ACTION_CHECKBOX_ITEMS: Array<{

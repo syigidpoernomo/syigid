@@ -79,6 +79,28 @@ import { StorageEventPanel } from './components/StorageEventPanel';
 import { StorageBoothPanel } from './components/StorageBoothPanel';
 import { JastiperKeepPanel } from './components/JastiperKeepPanel';
 import { LobbyScreen } from './components/LobbyScreen';
+import { StoreLoginScreen } from './components/StoreLoginScreen';
+import { AdminStoresHub } from './components/AdminStoresHub';
+import {
+  approveStoreJoinRequest,
+  buildDefaultLegacyStorePlaceholder,
+  deleteStoreWorkspace,
+  getStoredActiveStoreId,
+  getStoredAdminHubPreference,
+  getStoreScopedStorageKey,
+  LEGACY_STORE_ID,
+  rejectStoreJoinRequest,
+  saveStoreStateDoc,
+  saveStoreWorkspace,
+  setStoredActiveStoreId,
+  setStoredAdminHubPreference,
+  subscribeJoinRequests,
+  subscribeStores,
+  subscribeStoreStateDoc,
+  updateStoreSummaryMetrics,
+  type StoreJoinRequest,
+  type StoreWorkspace,
+} from './services/storeWorkspaceService';
 import { ActivityLogPanel } from './components/ActivityLogPanel';
 import {
   appendLocalActivityLog,
@@ -86,8 +108,12 @@ import {
   loadLocalActivityLogs,
   type LocalActivityEntry,
 } from './utils/activityLog';
-import { AppearancePanel } from './components/AppearancePanel';
 import { isLobbyOwnerEmail } from './services/lobbyConfigService';
+import {
+  loadCachedLoginConfig,
+  subscribePublicLoginConfig,
+  type LoginConfig,
+} from './services/loginConfigService';
 import {
   applyAppearanceToDocument,
   loadCachedAppearanceConfig,
@@ -397,28 +423,91 @@ function readStorage<T>(key: string, fallback: T): T {
   }
 }
 
-export default function App() {
+interface AppStoreCoreProps {
+  activeStore: StoreWorkspace;
+  storeDocExists: boolean;
+  accessibleStores: StoreWorkspace[];
+  isAdminAccount: boolean;
+  pendingJoinCount: number;
+  authReady: boolean;
+  firebaseUser: User | null;
+  userProfile: UserProfile | null;
+  signingIn: boolean;
+  authError: string | null;
+  onSignIn: () => void;
+  onSignOut: () => void;
+  onOpenAdminHub: () => void;
+  onSwitchStore: (store: StoreWorkspace) => void;
+  onOpenStorePicker: () => void;
+  onLegacyMetricsChange: (metrics: {
+    skuCount: number;
+    shipmentCount: number;
+    saleCount: number;
+  }) => void;
+  appearanceConfig: AppAppearanceConfig;
+  roleConfigs: RoleConfigMap;
+  onSyncRoleConfigs: (next: RoleConfigMap) => void;
+  previewRole: UserRole | null;
+  onChangePreviewRole: (role: UserRole | null) => void;
+  previewBoothId: string | null;
+  onChangePreviewBoothId: (boothId: string | null) => void;
+  roleModeEnabled: boolean;
+}
+
+function AppStoreCore({
+  activeStore,
+  storeDocExists,
+  accessibleStores,
+  isAdminAccount,
+  pendingJoinCount,
+  authReady,
+  firebaseUser,
+  userProfile,
+  signingIn,
+  authError,
+  onSignIn,
+  onSignOut,
+  onOpenAdminHub,
+  onSwitchStore,
+  onOpenStorePicker,
+  onLegacyMetricsChange,
+  appearanceConfig,
+  roleConfigs,
+  onSyncRoleConfigs,
+  previewRole,
+  onChangePreviewRole: setPreviewRole,
+  previewBoothId,
+  onChangePreviewBoothId: setPreviewBoothId,
+  roleModeEnabled,
+}: AppStoreCoreProps) {
+  const isLegacyStore = activeStore.storageMode === 'legacy';
+  const wsKey = useCallback(
+    (baseKey: string) =>
+      getStoreScopedStorageKey(baseKey, activeStore.id, activeStore.storageMode),
+    [activeStore.id, activeStore.storageMode]
+  );
+
   const [activeTab, setActiveTab] = useState<TabKey>('sheet');
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
   // Permanent Navigation Order + Draft Reorder State
   const [navOrder, setNavOrder] = useState<TabKey[]>(() =>
-    sanitizeNavOrder(readStorage<TabKey[]>(STORAGE_KEYS.navOrder, DEFAULT_NAV_ORDER))
+    sanitizeNavOrder(readStorage<TabKey[]>(wsKey(STORAGE_KEYS.navOrder), DEFAULT_NAV_ORDER))
   );
   const [draftNavOrder, setDraftNavOrder] = useState<TabKey[]>(() =>
-    sanitizeNavOrder(readStorage<TabKey[]>(STORAGE_KEYS.navOrder, DEFAULT_NAV_ORDER))
+    sanitizeNavOrder(readStorage<TabKey[]>(wsKey(STORAGE_KEYS.navOrder), DEFAULT_NAV_ORDER))
   );
   const [isReorderingNav, setIsReorderingNav] = useState(false);
   const [draggingTab, setDraggingTab] = useState<TabKey | null>(null);
   const [navSavedNotice, setNavSavedNotice] = useState<string | null>(null);
   const [showEventSettings, setShowEventSettings] = useState<boolean>(() =>
-    readStorage<boolean>(STORAGE_KEYS.showEventSettings, true)
+    readStorage<boolean>(wsKey(STORAGE_KEYS.showEventSettings), true)
   );
 
   // Event Feature Settings (Optional Menu Pengiriman & SOH/Selisih inactive until post-event)
   const [featureSettings, setFeatureSettings] = useState<EventFeatureSettings>(() => {
     const saved = readStorage<Partial<EventFeatureSettings>>(
-      STORAGE_KEYS.featureSettings,
+      wsKey(STORAGE_KEYS.featureSettings),
       DEFAULT_FEATURE_SETTINGS
     );
     return {
@@ -441,34 +530,17 @@ export default function App() {
     };
   });
 
-  const [roleConfigs, setRoleConfigs] = useState<RoleConfigMap>(() =>
-    mergeRoleConfigs(
-      readStorage<Partial<Record<UserRole, Partial<RoleCustomConfig>>>>(
-        STORAGE_KEYS.roleConfigs,
-        {}
-      )
-    )
-  );
   const [whitewashCutoffIso, setWhitewashCutoffIso] = useState<string>(() =>
-    readStorage<string>(STORAGE_KEYS.whitewashCutoff, '')
+    readStorage<string>(wsKey(STORAGE_KEYS.whitewashCutoff), '')
   );
   const [whitewashVersion, setWhitewashVersion] = useState<number>(() =>
-    readStorage<number>(STORAGE_KEYS.whitewashVersion, 0)
+    readStorage<number>(wsKey(STORAGE_KEYS.whitewashVersion), 0)
   );
   const [whitewashSyncNotice, setWhitewashSyncNotice] = useState<string | null>(null);
   const [cloudSyncError, setCloudSyncError] = useState<string | null>(null);
   const whitewashCutoffIsoRef = React.useRef<string>(whitewashCutoffIso);
   const appliedWhitewashVersionRef = React.useRef<number>(whitewashVersion);
-  const roleSyncTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // Firebase Real-Time Auth + Role Mode State
-  const [authReady, setAuthReady] = useState(false);
-  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
-  const [allowLocalWithoutLogin, setAllowLocalWithoutLogin] = useState(false);
-  const [showLobbyEditor, setShowLobbyEditor] = useState(false);
-  const [appearanceConfig, setAppearanceConfig] = useState<AppAppearanceConfig>(() =>
-    loadCachedAppearanceConfig()
-  );
   const [localActivityLogs, setLocalActivityLogs] = useState<LocalActivityEntry[]>(() =>
     loadLocalActivityLogs()
   );
@@ -476,26 +548,11 @@ export default function App() {
   const [cloudAuditError, setCloudAuditError] = useState<string | null>(null);
 
   useEffect(() => {
-    applyAppearanceToDocument(appearanceConfig);
-  }, [appearanceConfig]);
-
-  useEffect(() => {
-    const unsub = subscribePublicAppearanceConfig(
-      (remote) => {
-        if (remote) setAppearanceConfig(remote);
-      },
-      () => {
-        // Keep local cache if offline or before rules deploy
-      }
-    );
-    return () => unsub();
-  }, []);
-  const [signingIn, setSigningIn] = useState(false);
-  const [authError, setAuthError] = useState<string | null>(null);
-  const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
-
-  useEffect(() => {
-    if (activeTab !== 'activity-log') return;
+    if (activeTab !== 'activity-log' || !isLegacyStore) {
+      setCloudAuditLogs([]);
+      setCloudAuditError(null);
+      return;
+    }
     const isAdminViewer =
       isLobbyOwnerEmail(firebaseUser?.email) || userProfile?.role === 'SUPER_ADMIN';
     if (!firebaseUser || !userProfile || !userProfile.isActive || !isAdminViewer) {
@@ -509,9 +566,7 @@ export default function App() {
       onError: (err) => setCloudAuditError(err.message || 'Gagal memuat Cloud Audit.'),
     });
     return () => unsub();
-  }, [activeTab, firebaseUser, userProfile]);
-  const [previewRole, setPreviewRole] = useState<UserRole | null>(null);
-  const [previewBoothId, setPreviewBoothId] = useState<string | null>(null);
+  }, [activeTab, firebaseUser, userProfile, isLegacyStore]);
   const [cloudLocations, setCloudLocations] = useState<WarehouseLocation[]>([]);
   const [cloudUsers, setCloudUsers] = useState<UserProfile[]>([]);
   const [cloudProducts, setCloudProducts] = useState<MasterProduct[]>([]);
@@ -643,8 +698,10 @@ export default function App() {
           },
           navOrder: DEFAULT_NAV_ORDER,
         };
-        await saveCloudPinConfig(userProfile, enriched, fallbackWs, cloudWsExistsRef.current);
-        cloudWsExistsRef.current = true;
+        if (isLegacyStore) {
+          await saveCloudPinConfig(userProfile, enriched, fallbackWs, cloudWsExistsRef.current);
+          cloudWsExistsRef.current = true;
+        }
         setPinConfig(enriched);
         savePinConfig(enriched);
       } catch (err) {
@@ -658,62 +715,62 @@ export default function App() {
         setIsSavingPinConfig(false);
       }
     },
-    [userProfile]
+    [userProfile, isLegacyStore]
   );
 
   // Stock Card State
   const [items, setItems] = useState<StockItem[]>(() =>
-    sortStockItemsAlphabetically(readStorage<StockItem[]>(STORAGE_KEYS.items, []))
+    sortStockItemsAlphabetically(readStorage<StockItem[]>(wsKey(STORAGE_KEYS.items), []))
   );
   const [dateConfig, setDateConfig] = useState<DateColumnsConfig>(() => {
-    const stored = readStorage<DateColumnsConfig>(STORAGE_KEYS.dates, DEFAULT_DATE_CONFIG);
+    const stored = readStorage<DateColumnsConfig>(wsKey(STORAGE_KEYS.dates), DEFAULT_DATE_CONFIG);
     return {
       ...stored,
       fisikDates: getEffectiveFisikDates(stored),
     };
   });
   const [outbounds, setOutbounds] = useState<OutboundRecord[]>(() =>
-    readStorage<OutboundRecord[]>(STORAGE_KEYS.outbounds, [])
+    readStorage<OutboundRecord[]>(wsKey(STORAGE_KEYS.outbounds), [])
   );
   const [salesRecords, setSalesRecords] = useState<SaleRecord[]>(() =>
-    readStorage<SaleRecord[]>(STORAGE_KEYS.sales, [])
+    readStorage<SaleRecord[]>(wsKey(STORAGE_KEYS.sales), [])
   );
   const [jastiperKeeps, setJastiperKeeps] = useState<JastiperKeepRecord[]>(() =>
-    readStorage<JastiperKeepRecord[]>(STORAGE_KEYS.jastiperKeeps, [])
+    readStorage<JastiperKeepRecord[]>(wsKey(STORAGE_KEYS.jastiperKeeps), [])
   );
   const [shipments, setShipments] = useState<CourierShipment[]>(() =>
-    readStorage<CourierShipment[]>(STORAGE_KEYS.shipments, [])
+    readStorage<CourierShipment[]>(wsKey(STORAGE_KEYS.shipments), [])
   );
   const shipmentsRef = React.useRef(shipments);
   shipmentsRef.current = shipments;
   const [dailyOpnames, setDailyOpnames] = useState<DailyOpnameSession[]>(() =>
-    readStorage<DailyOpnameSession[]>(STORAGE_KEYS.dailyOpnames, [])
+    readStorage<DailyOpnameSession[]>(wsKey(STORAGE_KEYS.dailyOpnames), [])
   );
   const [finalOpnames, setFinalOpnames] = useState<DailyOpnameSession[]>(() =>
-    readStorage<DailyOpnameSession[]>(STORAGE_KEYS.finalOpnames, [])
+    readStorage<DailyOpnameSession[]>(wsKey(STORAGE_KEYS.finalOpnames), [])
   );
   const [eventDailyOpnames, setEventDailyOpnames] = useState<DailyOpnameSession[]>(() =>
-    readStorage<DailyOpnameSession[]>(STORAGE_KEYS.eventDailyOpnames, [])
+    readStorage<DailyOpnameSession[]>(wsKey(STORAGE_KEYS.eventDailyOpnames), [])
   );
   const [localBooths, setLocalBooths] = useState<BoothProfile[]>(() => {
-    const saved = readStorage<BoothProfile[]>(STORAGE_KEYS.booths, []);
+    const saved = readStorage<BoothProfile[]>(wsKey(STORAGE_KEYS.booths), []);
     return Array.isArray(saved) ? saved : [];
   });
   const [boothSkuMap, setBoothSkuMap] = useState<Record<string, string[]>>(() =>
-    readStorage<Record<string, string[]>>(STORAGE_KEYS.boothSkuMap, {})
+    readStorage<Record<string, string[]>>(wsKey(STORAGE_KEYS.boothSkuMap), {})
   );
   const [boothBrandKeywordsMap, setBoothBrandKeywordsMap] = useState<Record<string, string[]>>(
-    () => readStorage<Record<string, string[]>>(STORAGE_KEYS.boothBrandKeywordsMap, {})
+    () => readStorage<Record<string, string[]>>(wsKey(STORAGE_KEYS.boothBrandKeywordsMap), {})
   );
   const [selectedBoothId, setSelectedBoothId] = useState<string>('ALL');
   const [boothReceipts, setBoothReceipts] = useState<BoothReceiptRecord[]>(() =>
-    readStorage<BoothReceiptRecord[]>(STORAGE_KEYS.boothReceipts, [])
+    readStorage<BoothReceiptRecord[]>(wsKey(STORAGE_KEYS.boothReceipts), [])
   );
   const [boothDailyOpnames, setBoothDailyOpnames] = useState<DailyOpnameSession[]>(() =>
-    readStorage<DailyOpnameSession[]>(STORAGE_KEYS.boothDailyOpnames, [])
+    readStorage<DailyOpnameSession[]>(wsKey(STORAGE_KEYS.boothDailyOpnames), [])
   );
   const [localEventBoothTransfers, setLocalEventBoothTransfers] = useState<TransferDocument[]>(() =>
-    readStorage<TransferDocument[]>(STORAGE_KEYS.eventBoothTransfers, [])
+    readStorage<TransferDocument[]>(wsKey(STORAGE_KEYS.eventBoothTransfers), [])
   );
 
   // Cross-tab quick links
@@ -779,166 +836,222 @@ export default function App() {
 
   // Bundled template CSV is strictly opt-in via the "Muat Ulang Template" button (never auto-seeded into live cloud data)
 
-  // Persist operational data in localStorage
+  // Persist operational data in store-scoped localStorage
   useEffect(() => {
     try {
-      localStorage.setItem(STORAGE_KEYS.items, JSON.stringify(items));
+      localStorage.setItem(wsKey(STORAGE_KEYS.items), JSON.stringify(items));
     } catch {
       // ignore quota errors
     }
-  }, [items]);
+  }, [items, wsKey]);
 
   useEffect(() => {
     try {
-      localStorage.setItem(STORAGE_KEYS.dates, JSON.stringify(dateConfig));
+      localStorage.setItem(wsKey(STORAGE_KEYS.dates), JSON.stringify(dateConfig));
     } catch {
       // ignore
     }
-  }, [dateConfig]);
+  }, [dateConfig, wsKey]);
 
   useEffect(() => {
     try {
-      localStorage.setItem(STORAGE_KEYS.outbounds, JSON.stringify(outbounds));
+      localStorage.setItem(wsKey(STORAGE_KEYS.outbounds), JSON.stringify(outbounds));
     } catch {
       // ignore
     }
-  }, [outbounds]);
+  }, [outbounds, wsKey]);
 
   useEffect(() => {
     try {
-      localStorage.setItem(STORAGE_KEYS.sales, JSON.stringify(salesRecords));
+      localStorage.setItem(wsKey(STORAGE_KEYS.sales), JSON.stringify(salesRecords));
     } catch {
       // ignore
     }
-  }, [salesRecords]);
+  }, [salesRecords, wsKey]);
 
   useEffect(() => {
     try {
-      localStorage.setItem(STORAGE_KEYS.jastiperKeeps, JSON.stringify(jastiperKeeps));
+      localStorage.setItem(wsKey(STORAGE_KEYS.jastiperKeeps), JSON.stringify(jastiperKeeps));
     } catch {
       // ignore
     }
-  }, [jastiperKeeps]);
+  }, [jastiperKeeps, wsKey]);
 
   useEffect(() => {
     try {
-      localStorage.setItem(STORAGE_KEYS.shipments, JSON.stringify(shipments));
+      localStorage.setItem(wsKey(STORAGE_KEYS.shipments), JSON.stringify(shipments));
     } catch {
       // ignore
     }
-  }, [shipments]);
+  }, [shipments, wsKey]);
 
   useEffect(() => {
     try {
-      localStorage.setItem(STORAGE_KEYS.dailyOpnames, JSON.stringify(dailyOpnames));
+      localStorage.setItem(wsKey(STORAGE_KEYS.dailyOpnames), JSON.stringify(dailyOpnames));
     } catch {
       // ignore
     }
-  }, [dailyOpnames]);
+  }, [dailyOpnames, wsKey]);
 
   useEffect(() => {
     try {
-      localStorage.setItem(STORAGE_KEYS.finalOpnames, JSON.stringify(finalOpnames));
+      localStorage.setItem(wsKey(STORAGE_KEYS.finalOpnames), JSON.stringify(finalOpnames));
     } catch {
       // ignore
     }
-  }, [finalOpnames]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEYS.eventDailyOpnames, JSON.stringify(eventDailyOpnames));
-    } catch {
-      // ignore
-    }
-  }, [eventDailyOpnames]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEYS.booths, JSON.stringify(localBooths));
-    } catch {
-      // ignore
-    }
-  }, [localBooths]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEYS.boothSkuMap, JSON.stringify(boothSkuMap));
-    } catch {
-      // ignore
-    }
-  }, [boothSkuMap]);
+  }, [finalOpnames, wsKey]);
 
   useEffect(() => {
     try {
       localStorage.setItem(
-        STORAGE_KEYS.boothBrandKeywordsMap,
+        wsKey(STORAGE_KEYS.eventDailyOpnames),
+        JSON.stringify(eventDailyOpnames)
+      );
+    } catch {
+      // ignore
+    }
+  }, [eventDailyOpnames, wsKey]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(wsKey(STORAGE_KEYS.booths), JSON.stringify(localBooths));
+    } catch {
+      // ignore
+    }
+  }, [localBooths, wsKey]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(wsKey(STORAGE_KEYS.boothSkuMap), JSON.stringify(boothSkuMap));
+    } catch {
+      // ignore
+    }
+  }, [boothSkuMap, wsKey]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        wsKey(STORAGE_KEYS.boothBrandKeywordsMap),
         JSON.stringify(boothBrandKeywordsMap)
       );
     } catch {
       // ignore
     }
-  }, [boothBrandKeywordsMap]);
+  }, [boothBrandKeywordsMap, wsKey]);
 
   useEffect(() => {
     try {
-      localStorage.setItem(STORAGE_KEYS.boothReceipts, JSON.stringify(boothReceipts));
+      localStorage.setItem(wsKey(STORAGE_KEYS.boothReceipts), JSON.stringify(boothReceipts));
     } catch {
       // ignore
     }
-  }, [boothReceipts]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEYS.boothDailyOpnames, JSON.stringify(boothDailyOpnames));
-    } catch {
-      // ignore
-    }
-  }, [boothDailyOpnames]);
+  }, [boothReceipts, wsKey]);
 
   useEffect(() => {
     try {
       localStorage.setItem(
-        STORAGE_KEYS.eventBoothTransfers,
+        wsKey(STORAGE_KEYS.boothDailyOpnames),
+        JSON.stringify(boothDailyOpnames)
+      );
+    } catch {
+      // ignore
+    }
+  }, [boothDailyOpnames, wsKey]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        wsKey(STORAGE_KEYS.eventBoothTransfers),
         JSON.stringify(localEventBoothTransfers)
       );
     } catch {
       // ignore
     }
-  }, [localEventBoothTransfers]);
+  }, [localEventBoothTransfers, wsKey]);
 
   useEffect(() => {
     try {
-      localStorage.setItem(STORAGE_KEYS.featureSettings, JSON.stringify(featureSettings));
+      localStorage.setItem(wsKey(STORAGE_KEYS.featureSettings), JSON.stringify(featureSettings));
     } catch {
       // ignore
     }
-  }, [featureSettings]);
+  }, [featureSettings, wsKey]);
 
   useEffect(() => {
     try {
-      localStorage.setItem(STORAGE_KEYS.roleConfigs, JSON.stringify(roleConfigs));
+      localStorage.setItem(wsKey(STORAGE_KEYS.roleConfigs), JSON.stringify(roleConfigs));
     } catch {
       // ignore
     }
-  }, [roleConfigs]);
+  }, [roleConfigs, wsKey]);
 
   useEffect(() => {
     whitewashCutoffIsoRef.current = whitewashCutoffIso;
     try {
-      localStorage.setItem(STORAGE_KEYS.whitewashCutoff, JSON.stringify(whitewashCutoffIso));
+      localStorage.setItem(
+        wsKey(STORAGE_KEYS.whitewashCutoff),
+        JSON.stringify(whitewashCutoffIso)
+      );
     } catch {
       // ignore
     }
-  }, [whitewashCutoffIso]);
+  }, [whitewashCutoffIso, wsKey]);
 
   useEffect(() => {
     appliedWhitewashVersionRef.current = whitewashVersion;
     try {
-      localStorage.setItem(STORAGE_KEYS.whitewashVersion, JSON.stringify(whitewashVersion));
+      localStorage.setItem(
+        wsKey(STORAGE_KEYS.whitewashVersion),
+        JSON.stringify(whitewashVersion)
+      );
     } catch {
       // ignore
     }
-  }, [whitewashVersion]);
+  }, [whitewashVersion, wsKey]);
+
+  // Keep Admin Hub metrics updated accurately
+  useEffect(() => {
+    if (isLegacyStore) {
+      onLegacyMetricsChange({
+        skuCount: items.length,
+        shipmentCount: shipments.length,
+        saleCount: salesRecords.length,
+      });
+    }
+    if (!storeDocExists || !userProfile || !userProfile.isActive || userProfile.role === 'PENDING') {
+      return;
+    }
+    const nextSku = items.length;
+    const nextShip = shipments.length;
+    const nextSale = salesRecords.length;
+    if (
+      nextSku === activeStore.skuCount &&
+      nextShip === activeStore.shipmentCount &&
+      nextSale === activeStore.saleCount
+    ) {
+      return;
+    }
+    const timer = setTimeout(() => {
+      void updateStoreSummaryMetrics(userProfile.uid, activeStore.id, {
+        skuCount: nextSku,
+        shipmentCount: nextShip,
+        saleCount: nextSale,
+      });
+    }, 2000);
+    return () => clearTimeout(timer);
+  }, [
+    isLegacyStore,
+    storeDocExists,
+    activeStore.id,
+    activeStore.skuCount,
+    activeStore.shipmentCount,
+    activeStore.saleCount,
+    items.length,
+    shipments.length,
+    salesRecords.length,
+    userProfile,
+    onLegacyMetricsChange,
+  ]);
 
   const itemsRef = React.useRef<StockItem[]>(items);
   useEffect(() => {
@@ -1062,59 +1175,373 @@ export default function App() {
 
   useEffect(() => {
     try {
-      localStorage.setItem(STORAGE_KEYS.showEventSettings, JSON.stringify(showEventSettings));
+      localStorage.setItem(
+        wsKey(STORAGE_KEYS.showEventSettings),
+        JSON.stringify(showEventSettings)
+      );
     } catch {
       // ignore
     }
-  }, [showEventSettings]);
+  }, [showEventSettings, wsKey]);
 
-  // Subscribe to Firebase Auth & real-time User Profile
+  // Isolated Cloud Sync for scoped stores (/stores/{storeId}/state/{stock|ops|shipments|meta})
+  const scopedStockReadyRef = React.useRef(false);
+  const scopedOpsReadyRef = React.useRef(false);
+  const scopedShipmentsReadyRef = React.useRef(false);
+  const scopedMetaReadyRef = React.useRef(false);
+  const scopedStockHashRef = React.useRef('');
+  const scopedOpsHashRef = React.useRef('');
+  const scopedShipmentsHashRef = React.useRef('');
+  const scopedMetaHashRef = React.useRef('');
+  const scopedStockVerRef = React.useRef(0);
+  const scopedOpsVerRef = React.useRef(0);
+  const scopedShipmentsVerRef = React.useRef(0);
+  const scopedMetaVerRef = React.useRef(0);
+  const [scopedReadyTick, setScopedReadyTick] = useState(0);
+
   useEffect(() => {
-    let unsubProfile: (() => void) | null = null;
-    const unsubAuth = onAuthStateChanged(auth, (user) => {
-      setFirebaseUser(user);
-      setAuthReady(true);
-      if (unsubProfile) {
-        unsubProfile();
-        unsubProfile = null;
+    if (isLegacyStore || !authReady || !userProfile || !userProfile.isActive || userProfile.role === 'PENDING') {
+      return;
+    }
+    const sid = activeStore.id;
+    const unsubStock = subscribeStoreStateDoc<{ items: StockItem[] }>(
+      sid,
+      'stock',
+      (data, ver, rawHash) => {
+        scopedStockReadyRef.current = true;
+        scopedStockVerRef.current = ver;
+        scopedStockHashRef.current = rawHash;
+        if (data && Array.isArray(data.items)) {
+          setItems(sortStockItemsAlphabetically(data.items));
+        }
+        setScopedReadyTick((t) => t + 1);
+      },
+      () => {
+        scopedStockReadyRef.current = true;
       }
-      if (!user) {
-        setUserProfile(null);
-        setPreviewRole(null);
-        setCloudLocations([]);
-        setCloudLocationsLoaded(false);
-        setCloudUsers([]);
-        setCloudProducts([]);
-        setCloudTransfers([]);
-        prevCloudShipmentIdsRef.current = new Set();
-        return;
+    );
+    const unsubOps = subscribeStoreStateDoc<{
+      outbounds?: OutboundRecord[];
+      salesRecords?: SaleRecord[];
+      jastiperKeeps?: JastiperKeepRecord[];
+      dailyOpnames?: DailyOpnameSession[];
+      finalOpnames?: DailyOpnameSession[];
+      eventDailyOpnames?: DailyOpnameSession[];
+      localBooths?: BoothProfile[];
+      boothSkuMap?: Record<string, string[]>;
+      boothBrandKeywordsMap?: Record<string, string[]>;
+      boothReceipts?: BoothReceiptRecord[];
+      boothDailyOpnames?: DailyOpnameSession[];
+      localEventBoothTransfers?: TransferDocument[];
+    }>(
+      sid,
+      'ops',
+      (data, ver, rawHash) => {
+        scopedOpsReadyRef.current = true;
+        scopedOpsVerRef.current = ver;
+        scopedOpsHashRef.current = rawHash;
+        if (data) {
+          if (Array.isArray(data.outbounds)) setOutbounds(data.outbounds);
+          if (Array.isArray(data.salesRecords)) setSalesRecords(data.salesRecords);
+          if (Array.isArray(data.jastiperKeeps)) setJastiperKeeps(data.jastiperKeeps);
+          if (Array.isArray(data.dailyOpnames)) setDailyOpnames(data.dailyOpnames);
+          if (Array.isArray(data.finalOpnames)) setFinalOpnames(data.finalOpnames);
+          if (Array.isArray(data.eventDailyOpnames)) setEventDailyOpnames(data.eventDailyOpnames);
+          if (Array.isArray(data.localBooths)) setLocalBooths(data.localBooths);
+          if (data.boothSkuMap && typeof data.boothSkuMap === 'object') {
+            setBoothSkuMap(data.boothSkuMap);
+          }
+          if (data.boothBrandKeywordsMap && typeof data.boothBrandKeywordsMap === 'object') {
+            setBoothBrandKeywordsMap(data.boothBrandKeywordsMap);
+          }
+          if (Array.isArray(data.boothReceipts)) setBoothReceipts(data.boothReceipts);
+          if (Array.isArray(data.boothDailyOpnames)) setBoothDailyOpnames(data.boothDailyOpnames);
+          if (Array.isArray(data.localEventBoothTransfers)) {
+            setLocalEventBoothTransfers(data.localEventBoothTransfers);
+          }
+        }
+        setScopedReadyTick((t) => t + 1);
+      },
+      () => {
+        scopedOpsReadyRef.current = true;
       }
-      void ensureUserProfile(user)
-        .then((initialProfile) => {
-          setUserProfile(initialProfile);
-          unsubProfile = subscribeOwnUserProfile(user.uid, (liveProfile) => {
-            if (liveProfile) setUserProfile(liveProfile);
-          });
+    );
+    const unsubShips = subscribeStoreStateDoc<{ shipments: CourierShipment[] }>(
+      sid,
+      'shipments',
+      (data, ver, rawHash) => {
+        scopedShipmentsReadyRef.current = true;
+        scopedShipmentsVerRef.current = ver;
+        scopedShipmentsHashRef.current = rawHash;
+        if (data && Array.isArray(data.shipments)) {
+          setShipments(data.shipments);
+        }
+        setScopedReadyTick((t) => t + 1);
+      },
+      () => {
+        scopedShipmentsReadyRef.current = true;
+      }
+    );
+    const unsubMeta = subscribeStoreStateDoc<{
+      dateConfig?: DateColumnsConfig;
+      featureSettings?: EventFeatureSettings;
+      navOrder?: TabKey[];
+      pinConfig?: PinAuthorityConfig;
+      whitewashCutoffIso?: string;
+      whitewashVersion?: number;
+    }>(
+      sid,
+      'meta',
+      (data, ver, rawHash) => {
+        scopedMetaReadyRef.current = true;
+        scopedMetaVerRef.current = ver;
+        scopedMetaHashRef.current = rawHash;
+        if (data) {
+          if (data.dateConfig) {
+            setDateConfig({
+              ...data.dateConfig,
+              fisikDates: getEffectiveFisikDates(data.dateConfig),
+            });
+          }
+          if (data.featureSettings) {
+            setFeatureSettings((prev) => ({ ...prev, ...data.featureSettings }));
+          }
+          if (Array.isArray(data.navOrder) && data.navOrder.length > 0) {
+            const clean = sanitizeNavOrder(data.navOrder);
+            setNavOrder(clean);
+            setDraftNavOrder(clean);
+          }
+          if (data.pinConfig) {
+            setPinConfig(data.pinConfig);
+          }
+          if (typeof data.whitewashCutoffIso === 'string') {
+            setWhitewashCutoffIso(data.whitewashCutoffIso);
+          }
+          if (typeof data.whitewashVersion === 'number') {
+            setWhitewashVersion(data.whitewashVersion);
+          }
+        }
+        setScopedReadyTick((t) => t + 1);
+      },
+      () => {
+        scopedMetaReadyRef.current = true;
+      }
+    );
+    return () => {
+      scopedStockReadyRef.current = false;
+      scopedOpsReadyRef.current = false;
+      scopedShipmentsReadyRef.current = false;
+      scopedMetaReadyRef.current = false;
+      unsubStock();
+      unsubOps();
+      unsubShips();
+      unsubMeta();
+    };
+  }, [isLegacyStore, authReady, activeStore.id, userProfile?.uid, userProfile?.isActive, userProfile?.role]);
+
+  // Scoped store debounced pushes
+  useEffect(() => {
+    if (
+      isLegacyStore ||
+      !scopedStockReadyRef.current ||
+      !userProfile ||
+      !userProfile.isActive ||
+      userProfile.role === 'PENDING'
+    ) {
+      return;
+    }
+    const payload = { items };
+    const serialized = JSON.stringify(payload);
+    if (serialized === scopedStockHashRef.current) return;
+    if (!scopedStockHashRef.current && items.length === 0) return;
+    const timer = setTimeout(() => {
+      void saveStoreStateDoc(
+        userProfile.uid,
+        activeStore.id,
+        'stock',
+        payload,
+        scopedStockVerRef.current + 1
+      )
+        .then((savedHash) => {
+          scopedStockHashRef.current = savedHash;
+          scopedStockVerRef.current += 1;
+          setCloudSyncWarning(null);
         })
         .catch((err) => {
-          console.error('Failed ensuring user profile:', err);
-          setAuthError('Gagal memuat profil pengguna dari server real-time.');
+          setCloudSyncWarning(err instanceof Error ? err.message : 'Gagal menyimpan stok toko ke cloud.');
         });
-    });
-    return () => {
-      unsubAuth();
-      if (unsubProfile) unsubProfile();
-    };
-  }, []);
+    }, 650);
+    return () => clearTimeout(timer);
+  }, [isLegacyStore, activeStore.id, userProfile, items, scopedReadyTick]);
 
-  // Subscribe to lightweight role-scoped real-time Users & Booth Locations + Courier Shipments & Master Products
+  useEffect(() => {
+    if (
+      isLegacyStore ||
+      !scopedOpsReadyRef.current ||
+      !userProfile ||
+      !userProfile.isActive ||
+      userProfile.role === 'PENDING'
+    ) {
+      return;
+    }
+    const payload = {
+      outbounds,
+      salesRecords,
+      jastiperKeeps,
+      dailyOpnames,
+      finalOpnames,
+      eventDailyOpnames,
+      localBooths,
+      boothSkuMap,
+      boothBrandKeywordsMap,
+      boothReceipts,
+      boothDailyOpnames,
+      localEventBoothTransfers,
+    };
+    const serialized = JSON.stringify(payload);
+    if (serialized === scopedOpsHashRef.current) return;
+    const hasAnyOps =
+      outbounds.length +
+        salesRecords.length +
+        jastiperKeeps.length +
+        dailyOpnames.length +
+        finalOpnames.length +
+        eventDailyOpnames.length +
+        localBooths.length +
+        boothReceipts.length +
+        boothDailyOpnames.length +
+        localEventBoothTransfers.length >
+      0;
+    if (!scopedOpsHashRef.current && !hasAnyOps) return;
+    const timer = setTimeout(() => {
+      void saveStoreStateDoc(
+        userProfile.uid,
+        activeStore.id,
+        'ops',
+        payload,
+        scopedOpsVerRef.current + 1
+      )
+        .then((savedHash) => {
+          scopedOpsHashRef.current = savedHash;
+          scopedOpsVerRef.current += 1;
+          setCloudSyncWarning(null);
+        })
+        .catch((err) => {
+          setCloudSyncWarning(err instanceof Error ? err.message : 'Gagal menyimpan transaksi toko ke cloud.');
+        });
+    }, 800);
+    return () => clearTimeout(timer);
+  }, [
+    isLegacyStore,
+    activeStore.id,
+    userProfile,
+    outbounds,
+    salesRecords,
+    jastiperKeeps,
+    dailyOpnames,
+    finalOpnames,
+    eventDailyOpnames,
+    localBooths,
+    boothSkuMap,
+    boothBrandKeywordsMap,
+    boothReceipts,
+    boothDailyOpnames,
+    localEventBoothTransfers,
+    scopedReadyTick,
+  ]);
+
+  useEffect(() => {
+    if (
+      isLegacyStore ||
+      !scopedShipmentsReadyRef.current ||
+      !userProfile ||
+      !userProfile.isActive ||
+      userProfile.role === 'PENDING'
+    ) {
+      return;
+    }
+    const payload = { shipments };
+    const serialized = JSON.stringify(payload);
+    if (serialized === scopedShipmentsHashRef.current) return;
+    if (!scopedShipmentsHashRef.current && shipments.length === 0) return;
+    const timer = setTimeout(() => {
+      void saveStoreStateDoc(
+        userProfile.uid,
+        activeStore.id,
+        'shipments',
+        payload,
+        scopedShipmentsVerRef.current + 1
+      )
+        .then((savedHash) => {
+          scopedShipmentsHashRef.current = savedHash;
+          scopedShipmentsVerRef.current += 1;
+          setCloudSyncWarning(null);
+        })
+        .catch((err) => {
+          setCloudSyncWarning(err instanceof Error ? err.message : 'Gagal menyimpan pengiriman toko ke cloud.');
+        });
+    }, 750);
+    return () => clearTimeout(timer);
+  }, [isLegacyStore, activeStore.id, userProfile, shipments, scopedReadyTick]);
+
+  useEffect(() => {
+    if (
+      isLegacyStore ||
+      !scopedMetaReadyRef.current ||
+      !userProfile ||
+      !userProfile.isActive ||
+      userProfile.role === 'PENDING'
+    ) {
+      return;
+    }
+    const payload = {
+      dateConfig,
+      featureSettings,
+      navOrder,
+      pinConfig,
+      whitewashCutoffIso,
+      whitewashVersion,
+    };
+    const serialized = JSON.stringify(payload);
+    if (serialized === scopedMetaHashRef.current) return;
+    const timer = setTimeout(() => {
+      void saveStoreStateDoc(
+        userProfile.uid,
+        activeStore.id,
+        'meta',
+        payload,
+        scopedMetaVerRef.current + 1
+      )
+        .then((savedHash) => {
+          scopedMetaHashRef.current = savedHash;
+          scopedMetaVerRef.current += 1;
+        })
+        .catch((err) => {
+          console.error('Scoped meta save error:', err);
+        });
+    }, 850);
+    return () => clearTimeout(timer);
+  }, [
+    isLegacyStore,
+    activeStore.id,
+    userProfile,
+    dateConfig,
+    featureSettings,
+    navOrder,
+    pinConfig,
+    whitewashCutoffIso,
+    whitewashVersion,
+    scopedReadyTick,
+  ]);
+
+  // Subscribe to lightweight role-scoped real-time Users & Booth Locations + Courier Shipments & Master Products (Legacy store only)
   const profileUid = userProfile?.uid || '';
   const profileRole = userProfile?.role || 'PENDING';
   const profileActive = Boolean(userProfile?.isActive);
   const profileBoothKey = (userProfile?.assignedBoothIds || []).join(',');
 
   useEffect(() => {
-    if (!authReady || !userProfile || !profileActive || profileRole === 'PENDING') {
+    if (!isLegacyStore || !authReady || !userProfile || !profileActive || profileRole === 'PENDING') {
       return;
     }
     const unsubRole = subscribeRoleAndBoothData(userProfile, {
@@ -1172,7 +1599,7 @@ export default function App() {
     });
     const unsubRoleConfigs = subscribeRoleConfigs(userProfile, {
       onConfigs: (remoteConfigs) => {
-        setRoleConfigs(mergeRoleConfigs(remoteConfigs));
+        onSyncRoleConfigs(mergeRoleConfigs(remoteConfigs));
       },
       onWhitewashMeta: (meta: CloudWhitewashMeta) => {
         if (meta.version <= appliedWhitewashVersionRef.current) return;
@@ -1369,7 +1796,7 @@ export default function App() {
       unsubOps();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [authReady, profileUid, profileRole, profileActive, profileBoothKey]);
+  }, [isLegacyStore, authReady, profileUid, profileRole, profileActive, profileBoothKey]);
 
   // Keep latest workspace snapshot ref for instant cloud PIN saves
   useEffect(() => {
@@ -1378,7 +1805,7 @@ export default function App() {
 
   // Push local workspaceSettings changes to Firestore (echo-loop safe, debounced)
   useEffect(() => {
-    if (!authReady || !userProfile || !userProfile.isActive || !cloudWsLoadedRef.current) return;
+    if (!isLegacyStore || !authReady || !userProfile || !userProfile.isActive || !cloudWsLoadedRef.current) return;
     if (!isCentralRole(userProfile.role)) return;
 
     const fullPayload = { dateConfig, featureSettings, navOrder };
@@ -1423,7 +1850,7 @@ export default function App() {
       isApplyingRemoteStockRef.current = false;
       return;
     }
-    if (!authReady || !userProfile || !userProfile.isActive || !stockCloudReady) return;
+    if (!isLegacyStore || !authReady || !userProfile || !userProfile.isActive || !stockCloudReady) return;
     if (isWhitewashingStockRef.current) return;
     if (!isCentralRole(userProfile.role)) {
       pendingStockPushRef.current = false;
@@ -1539,7 +1966,7 @@ export default function App() {
 
   // Push local opsRecords diffs to Firestore (echo-loop safe, debounced)
   useEffect(() => {
-    if (!authReady || !userProfile || !userProfile.isActive || !cloudOpsLoadedRef.current) return;
+    if (!isLegacyStore || !authReady || !userProfile || !userProfile.isActive || !cloudOpsLoadedRef.current) return;
     if (isWhitewashingOpsRef.current) return;
     if (userProfile.role === 'PENDING' || userProfile.role === 'TRANSPORTER') return;
 
@@ -1641,6 +2068,7 @@ export default function App() {
 
   useEffect(() => {
     if (
+      !isLegacyStore ||
       !authReady ||
       !userProfile ||
       !userProfile.isActive ||
@@ -1665,60 +2093,21 @@ export default function App() {
       });
     }, 1400);
     return () => clearTimeout(timer);
-  }, [authReady, userProfile, items, cloudProducts]);
+  }, [isLegacyStore, authReady, userProfile, items, cloudProducts]);
 
   const handleGoogleSignIn = useCallback(async () => {
-    setAuthError(null);
-    setSigningIn(true);
-    try {
-      await signInWithPopup(auth, googleProvider);
-    } catch (err) {
-      const code =
-        err && typeof err === 'object' && 'code' in err
-          ? String((err as { code?: unknown }).code || '')
-          : '';
-      const msg = err instanceof Error ? err.message : String(err);
-      if (code === 'auth/popup-closed-by-user' || msg.includes('popup-closed-by-user')) {
-        return;
-      }
-      if (code === 'auth/cancelled-popup-request' || msg.includes('cancelled-popup-request')) {
-        return;
-      }
-      if (code === 'auth/unauthorized-domain' || msg.includes('unauthorized-domain')) {
-        const host = typeof window !== 'undefined' ? window.location.hostname : 'domain-anda';
-        setAuthError(
-          `Domain "${host}" belum diizinkan di Firebase Authentication. Tambahkan domain ini di Firebase Console → Authentication → Settings → Authorized domains.`
-        );
-      } else if (code === 'auth/popup-blocked' || msg.includes('popup-blocked')) {
-        setAuthError('Popup login Google diblokir oleh browser. Izinkan popup untuk situs ini lalu coba lagi.');
-      } else if (code === 'auth/network-request-failed' || msg.includes('network-request-failed')) {
-        setAuthError('Koneksi jaringan bermasalah saat menghubungi Google. Periksa internet lalu coba lagi.');
-      } else if (code === 'auth/api-key-not-valid' || msg.includes('api-key-not-valid') || msg.includes('referer')) {
-        setAuthError('API Key Firebase tidak valid atau dibatasi untuk domain ini. Periksa konfigurasi Firebase & pembatasan domain.');
-      } else {
-        setAuthError(
-          `Login Google gagal${code ? ` (${code})` : ''}. Coba klik lagi atau periksa Authorized domains di Firebase Console.`
-        );
-      }
-    } finally {
-      setSigningIn(false);
-    }
-  }, []);
+    onSignIn();
+  }, [onSignIn]);
 
   const handleGoogleSignOut = useCallback(async () => {
-    try {
-      await signOut(auth);
-      setPreviewRole(null);
-      setPreviewBoothId(null);
-      setAllowLocalWithoutLogin(false);
-      setActiveTab('sheet');
-    } catch (err) {
-      console.error('Sign out error:', err);
-    }
-  }, []);
+    setPreviewRole(null);
+    setPreviewBoothId(null);
+    setActiveTab('sheet');
+    onSignOut();
+  }, [onSignOut]);
 
   const canPreviewRoles = Boolean(
-    featureSettings.enableRoleMode && (!userProfile || userProfile.role === 'SUPER_ADMIN')
+    roleModeEnabled && (!userProfile || userProfile.role === 'SUPER_ADMIN')
   );
   const activePreviewRole = canPreviewRoles ? previewRole : null;
   const effectiveRole: UserRole | null = userProfile
@@ -1747,28 +2136,28 @@ export default function App() {
   }, [roleConfigs]);
 
   const activeRolePerms = useMemo<RolePermissionsConfig | null>(() => {
-    if (!featureSettings.enableRoleMode) return null;
+    if (!roleModeEnabled) return null;
     if (!effectiveRole) return null;
     if (userProfile && !userProfile.isActive) return roleConfigs.PENDING.permissions;
     if (roleConfigs[effectiveRole]?.isDeleted) return roleConfigs.PENDING.permissions;
     return roleConfigs[effectiveRole]?.permissions || null;
-  }, [featureSettings.enableRoleMode, effectiveRole, userProfile, roleConfigs]);
+  }, [roleModeEnabled, effectiveRole, userProfile, roleConfigs]);
 
   const isPendingRole = Boolean(
-    featureSettings.enableRoleMode &&
+    roleModeEnabled &&
       userProfile &&
       (!userProfile.isActive ||
         userProfile.role === 'PENDING' ||
         roleConfigs[userProfile.role]?.isDeleted)
   );
   const isBoothOnlyRole = Boolean(
-    featureSettings.enableRoleMode &&
+    roleModeEnabled &&
       activeRolePerms &&
       activeRolePerms.storageBooth === 'assigned' &&
       (!userProfile || userProfile.isActive)
   );
   const isScopedEventRole = Boolean(
-    featureSettings.enableRoleMode &&
+    roleModeEnabled &&
       !activePreviewRole &&
       userProfile &&
       userProfile.isActive &&
@@ -1777,7 +2166,7 @@ export default function App() {
       userProfile.assignedBoothIds.filter(Boolean).length > 0
   );
   const isTransporterOnlyRole = Boolean(
-    featureSettings.enableRoleMode &&
+    roleModeEnabled &&
       activeRolePerms &&
       activeRolePerms.transporter &&
       !activeRolePerms.dashboard &&
@@ -1793,7 +2182,9 @@ export default function App() {
 
   const isTabAllowedByRole = useCallback(
     (key: TabKey): boolean => {
-      if (key === 'role-mode') return canAccessRoleMode;
+      // Role Mode & Tampilan Lobby are centralized inside the Admin Panel
+      if (key === 'role-mode') return false;
+      if (key === 'appearance') return false;
       if (isPendingRole) return false;
       if (
         key === 'transporter' &&
@@ -1810,13 +2201,8 @@ export default function App() {
         return Boolean(activeRolePerms.whitewashEvent);
       }
       if (key === 'activity-log') {
-        return (
-          (isLobbyOwnerEmail(firebaseUser?.email) || isRealOrLocalAdmin) &&
-          (!activePreviewRole || activePreviewRole === 'SUPER_ADMIN')
-        );
-      }
-      if (key === 'appearance') {
-        return isVerifiedAdminForAppearance;
+        if (!activeRolePerms) return isRealOrLocalAdmin;
+        return Boolean(activeRolePerms.activityLog);
       }
       if (!activeRolePerms) return true;
       switch (key) {
@@ -1847,41 +2233,30 @@ export default function App() {
       }
     },
     [
-      canAccessRoleMode,
-      canManageEventSettings,
-      firebaseUser?.email,
       isPendingRole,
       featureSettings.enableTransporterMenu,
       featureSettings.enableFinalStockMenu,
       effectiveRole,
-      activePreviewRole,
       isRealOrLocalAdmin,
-      isVerifiedAdminForAppearance,
       activeRolePerms,
     ]
   );
 
   // Auto-focus Pending or guard current activeTab based on role permissions & feature settings
   useEffect(() => {
-    if (!isVerifiedAdminForAppearance && showLobbyEditor) {
-      setShowLobbyEditor(false);
-    }
     if (isPendingRole) {
       if (activeTab !== 'role-mode') setActiveTab('role-mode');
       return;
     }
     if (!isTabAllowedByRole(activeTab)) {
-      const firstAllowed = navOrder.find((k) => k !== 'role-mode' && isTabAllowedByRole(k));
-      setActiveTab(firstAllowed || (canAccessRoleMode ? 'role-mode' : 'sheet'));
+      const firstAllowed = navOrder.find((k) => k !== 'role-mode' && k !== 'appearance' && isTabAllowedByRole(k));
+      setActiveTab(firstAllowed || 'sheet');
     }
   }, [
     isPendingRole,
     activeTab,
     isTabAllowedByRole,
     navOrder,
-    canAccessRoleMode,
-    isVerifiedAdminForAppearance,
-    showLobbyEditor,
   ]);
 
   useEffect(() => {
@@ -1961,13 +2336,13 @@ export default function App() {
     setNavOrder(cleanOrder);
     setDraftNavOrder(cleanOrder);
     try {
-      localStorage.setItem(STORAGE_KEYS.navOrder, JSON.stringify(cleanOrder));
+      localStorage.setItem(wsKey(STORAGE_KEYS.navOrder), JSON.stringify(cleanOrder));
     } catch {
       // ignore quota errors
     }
     setIsReorderingNav(false);
     setNavSavedNotice('Urutan menu tersimpan permanen');
-  }, [draftNavOrder]);
+  }, [draftNavOrder, wsKey]);
 
   // Listen to Google Maps Demo Key quota exceeded event
   useEffect(() => {
@@ -2014,6 +2389,7 @@ export default function App() {
             }))
         );
         if (
+          isLegacyStore &&
           target &&
           userProfile &&
           (userProfile.role === 'SUPER_ADMIN' || userProfile.role === 'ADMIN_GUDANG_TOKO')
@@ -2025,7 +2401,7 @@ export default function App() {
         }
       });
     },
-    [items, requestAuthority, userProfile]
+    [items, requestAuthority, userProfile, isLegacyStore]
   );
 
   const handleAddManualItem = useCallback(
@@ -2475,7 +2851,7 @@ export default function App() {
 
       if (directShipment) {
         setShipments((prev) => [directShipment!, ...prev]);
-        if (userProfile && userProfile.isActive && userProfile.role !== 'PENDING') {
+        if (isLegacyStore && userProfile && userProfile.isActive && userProfile.role !== 'PENDING') {
           void createAndArriveDirectTokoShipment(userProfile, directShipment).catch((err) => {
             console.error('Cloud direct handoff shipment sync error:', err);
           });
@@ -2484,6 +2860,7 @@ export default function App() {
 
       // If Bypass Storage Toko -> Storage Booth is enabled and cloud session + booth exist, dispatch live!
       if (
+        isLegacyStore &&
         payload.bypassToBooth &&
         payload.targetBoothId &&
         userProfile &&
@@ -2526,7 +2903,7 @@ export default function App() {
         setActiveTab('transporter');
       }
     },
-    [items, computedItems, featureSettings.enableTransporterMenu, userProfile, cloudLocations]
+    [items, computedItems, featureSettings.enableTransporterMenu, userProfile, cloudLocations, isLegacyStore]
   );
 
   const handleRecordBulkOutbound = useCallback(
@@ -2693,7 +3070,7 @@ export default function App() {
 
       if (directShipments.length > 0) {
         setShipments((prev) => [...directShipments, ...prev]);
-        if (userProfile && userProfile.isActive && userProfile.role !== 'PENDING') {
+        if (isLegacyStore && userProfile && userProfile.isActive && userProfile.role !== 'PENDING') {
           void (async () => {
             try {
               for (const sh of directShipments) {
@@ -2711,6 +3088,7 @@ export default function App() {
       }
 
       if (
+        isLegacyStore &&
         payload.bypassToBooth &&
         payload.targetBoothId &&
         userProfile &&
@@ -2774,7 +3152,7 @@ export default function App() {
 
       return newRecords;
     },
-    [items, computedItems, featureSettings.enableTransporterMenu, userProfile, cloudLocations]
+    [items, computedItems, featureSettings.enableTransporterMenu, userProfile, cloudLocations, isLegacyStore]
   );
 
   const handleCreateShipment = useCallback(
@@ -2829,6 +3207,10 @@ export default function App() {
         );
       }
 
+      if (!isLegacyStore) {
+        return;
+      }
+
       if (!auth.currentUser) {
         setCloudSyncError(
           `Data pengiriman ${shipment.resi} belum tersimpan ke cloud (Sesi login belum aktif di perangkat ini. Silakan keluar lalu masuk kembali dengan akun Google Anda).`
@@ -2866,7 +3248,7 @@ export default function App() {
         }
       })();
     },
-    [userProfile]
+    [userProfile, isLegacyStore]
   );
 
   // Manual updates (e.g. KM) are strictly prevented from changing shipment status or logs
@@ -2888,7 +3270,7 @@ export default function App() {
           logs: current.logs,
         };
         setShipments((prev) => prev.map((s) => (s.id === id ? safeUpdated : s)));
-        if (userProfile && userProfile.isActive && userProfile.role !== 'PENDING') {
+        if (isLegacyStore && userProfile && userProfile.isActive && userProfile.role !== 'PENDING') {
           void updateCloudCourierShipmentKm(safeUpdated).catch((err) => {
             console.error('Cloud update shipment KM error:', err);
           });
@@ -2906,7 +3288,7 @@ export default function App() {
         : 'Ubah jarak KM pengiriman';
       requestStrictPinAuthority(label, applyUpdate);
     },
-    [requestStrictPinAuthority, userProfile]
+    [requestStrictPinAuthority, userProfile, isLegacyStore]
   );
 
   // Automatic status transitions (QR Scan, Auto GPS) advance strictly forward up to TIBA_TUJUAN (Menunggu Diterima PIC).
@@ -2947,7 +3329,7 @@ export default function App() {
           })
         );
       }
-      if (userProfile && userProfile.isActive && userProfile.role !== 'PENDING') {
+      if (isLegacyStore && userProfile && userProfile.isActive && userProfile.role !== 'PENDING') {
         void updateCloudCourierShipmentProgress(sanitized).catch((err) => {
           console.error('Cloud advance shipment error:', err);
           if (options?.allowManualOverride) {
@@ -2958,7 +3340,7 @@ export default function App() {
         });
       }
     },
-    [userProfile, effectiveRole]
+    [userProfile, effectiveRole, isLegacyStore]
   );
 
   const handleConfirmShipmentEventReceipt = useCallback(
@@ -3023,7 +3405,7 @@ export default function App() {
         prev.map((s) => (s.id === shipment.id ? completedShipment : s))
       );
 
-      if (userProfile && userProfile.isActive && userProfile.role !== 'PENDING') {
+      if (isLegacyStore && userProfile && userProfile.isActive && userProfile.role !== 'PENDING') {
         void confirmCloudShipmentEventReceipt(userProfile, shipment, receipt, nextLogs).catch(
           (err) => {
             console.error('Cloud confirm receipt error:', err);
@@ -3031,7 +3413,7 @@ export default function App() {
         );
       }
     },
-    [canConfirmEventReceipt, userProfile, effectiveRole]
+    [canConfirmEventReceipt, userProfile, effectiveRole, isLegacyStore]
   );
 
   const handleConfirmDirectOutboundReceipt = useCallback(
@@ -3111,7 +3493,7 @@ export default function App() {
         })
       );
 
-      if (userProfile && userProfile.isActive && userProfile.role !== 'PENDING') {
+      if (isLegacyStore && userProfile && userProfile.isActive && userProfile.role !== 'PENDING') {
         void confirmNewDirectOutboundCloudReceipt(
           userProfile,
           completedShipment,
@@ -3122,7 +3504,7 @@ export default function App() {
         });
       }
     },
-    [canConfirmEventReceipt, userProfile, effectiveRole]
+    [canConfirmEventReceipt, userProfile, effectiveRole, isLegacyStore]
   );
 
   const handleDeleteShipment = useCallback(
@@ -3136,14 +3518,14 @@ export default function App() {
         setOutbounds((prev) =>
           prev.map((o) => (o.shipmentId === id ? { ...o, shipmentId: undefined } : o))
         );
-        if (userProfile && userProfile.isActive && userProfile.role !== 'PENDING') {
+        if (isLegacyStore && userProfile && userProfile.isActive && userProfile.role !== 'PENDING') {
           void deleteCloudCourierShipment(id).catch((err) => {
             console.error('Cloud delete shipment error:', err);
           });
         }
       });
     },
-    [requestAuthority, userProfile]
+    [requestAuthority, userProfile, isLegacyStore]
   );
 
   const handleRecordSale = useCallback(
@@ -3801,7 +4183,8 @@ export default function App() {
 
   // Unified Multiple Booth list: merges Firestore Booth locations (when signed in) with localBooths
   const canUseCloudBoothAdmin = Boolean(
-    firebaseUser &&
+    isLegacyStore &&
+      firebaseUser &&
       userProfile &&
       userProfile.isActive &&
       (userProfile.role === 'SUPER_ADMIN' || userProfile.role === 'SUPERVISOR_EVENT')
@@ -3936,7 +4319,7 @@ export default function App() {
       setBoothSkuMap(nextManualMap);
       setBoothBrandKeywordsMap(nextKwMap);
 
-      if (userProfile?.role === 'SUPER_ADMIN') {
+      if (isLegacyStore && userProfile?.role === 'SUPER_ADMIN') {
         const combinedCfg: BoothSkuConfigMap = {};
         const allIds = new Set([...Object.keys(nextManualMap), ...Object.keys(nextKwMap)]);
         for (const id of allIds) {
@@ -3954,7 +4337,7 @@ export default function App() {
         });
       }
     },
-    [boothSkuMap, boothBrandKeywordsMap, userProfile, roleConfigs]
+    [boothSkuMap, boothBrandKeywordsMap, userProfile, roleConfigs, isLegacyStore]
   );
 
   const boothsForOutbound = useMemo<WarehouseLocation[]>(
@@ -4673,7 +5056,7 @@ export default function App() {
         setShipments((prev) => [linkedShipment!, ...prev]);
       }
 
-      if (userProfile && userProfile.isActive && userProfile.role !== 'PENDING') {
+      if (isLegacyStore && userProfile && userProfile.isActive && userProfile.role !== 'PENDING') {
         if (linkedShipment) {
           await createCloudCourierShipment(userProfile, linkedShipment).catch((err) => {
             console.error('Cloud create event->booth shipment error:', err);
@@ -4757,7 +5140,7 @@ export default function App() {
         }
       }
     },
-    [unifiedBooths, eventRemainingByItemId, userProfile, cloudLocations]
+    [unifiedBooths, eventRemainingByItemId, userProfile, cloudLocations, isLegacyStore]
   );
 
   const handleCancelEventToBoothTransfer = useCallback(
@@ -4766,6 +5149,7 @@ export default function App() {
       const cleanReason = reason.trim() || 'Dibatalkan oleh PIC Storage Event';
 
       if (
+        isLegacyStore &&
         userProfile &&
         userProfile.isActive &&
         userProfile.role !== 'PENDING' &&
@@ -4798,14 +5182,14 @@ export default function App() {
         setShipments((prev) =>
           prev.filter((s) => !(s.id === linkedShId && s.status !== 'SELESAI'))
         );
-        if (userProfile && userProfile.isActive && userProfile.role !== 'PENDING') {
+        if (isLegacyStore && userProfile && userProfile.isActive && userProfile.role !== 'PENDING') {
           void deleteCloudCourierShipment(linkedShId).catch((err) => {
             console.error('Cloud cancel linked booth shipment error:', err);
           });
         }
       }
     },
-    [userProfile, cloudTransfers]
+    [userProfile, cloudTransfers, isLegacyStore]
   );
 
   const handleConfirmPendingShipmentBooth = useCallback(
@@ -4856,7 +5240,7 @@ export default function App() {
         prev.map((s) => (s.id === shipment.id ? completedShipment : s))
       );
 
-      if (userProfile && userProfile.isActive && userProfile.role !== 'PENDING') {
+      if (isLegacyStore && userProfile && userProfile.isActive && userProfile.role !== 'PENDING') {
         void confirmCloudShipmentEventReceipt(userProfile, shipment, receipt, nextLogs).catch(
           (err) => console.error('Cloud confirm booth shipment error:', err)
         );
@@ -4886,6 +5270,7 @@ export default function App() {
         }
 
         if (
+          isLegacyStore &&
           userProfile &&
           userProfile.isActive &&
           userProfile.role !== 'PENDING' &&
@@ -4962,6 +5347,7 @@ export default function App() {
       effectiveRole,
       unifiedEventBoothTransfers,
       cloudTransfers,
+      isLegacyStore,
     ]
   );
 
@@ -4977,7 +5363,7 @@ export default function App() {
     ) => {
       const nowIso = new Date().toISOString();
       const isCloudTransfer = Boolean(
-        userProfile && cloudTransfers.some((t) => t.id === transfer.id)
+        isLegacyStore && userProfile && cloudTransfers.some((t) => t.id === transfer.id)
       );
 
       if (isCloudTransfer && userProfile) {
@@ -5100,7 +5486,7 @@ export default function App() {
                 : s
             )
           );
-          if (userProfile && userProfile.isActive && userProfile.role !== 'PENDING') {
+          if (isLegacyStore && userProfile && userProfile.isActive && userProfile.role !== 'PENDING') {
             void confirmCloudShipmentEventReceipt(userProfile, linkedSh, receipt, nextLogs).catch(
               (err) => console.error('Cloud confirm linked shipment error:', err)
             );
@@ -5128,7 +5514,7 @@ export default function App() {
       };
       setBoothReceipts((prev) => [boothRec, ...prev]);
     },
-    [userProfile, cloudTransfers, items, effectiveRole]
+    [userProfile, cloudTransfers, items, effectiveRole, isLegacyStore]
   );
 
   const handleDeleteBoothReceipt = useCallback(
@@ -5469,34 +5855,6 @@ export default function App() {
           </div>
           {showEventSettings && (
             <div className="space-y-1.5 pt-0.5">
-              {canAccessRoleMode && (
-                <label className="flex items-center justify-between gap-2 px-1.5 py-1 rounded-md hover:bg-slate-100/80 cursor-pointer select-none">
-                  <div className="min-w-0">
-                    <div className="text-[11px] font-medium text-slate-700">Role Mode (Akses Tim)</div>
-                    <div className="text-[10px] text-slate-400 leading-tight">
-                      {featureSettings.enableRoleMode
-                        ? 'Aktif (sesuai role akun)'
-                        : 'Nonaktif (akses bebas)'}
-                    </div>
-                  </div>
-                  <input
-                    type="checkbox"
-                    checked={featureSettings.enableRoleMode}
-                    onChange={(e) => {
-                      const nextEnabled = e.target.checked;
-                      setFeatureSettings((prev) => ({
-                        ...prev,
-                        enableRoleMode: nextEnabled,
-                      }));
-                      if (!nextEnabled) {
-                        setPreviewRole(null);
-                        setPreviewBoothId(null);
-                      }
-                    }}
-                    className="w-3.5 h-3.5 rounded border-slate-300 text-slate-900 shrink-0"
-                  />
-                </label>
-              )}
               <label className="flex items-center justify-between gap-2 px-1.5 py-1 rounded-md hover:bg-slate-100/80 cursor-pointer select-none">
                 <span className="text-[11px] font-medium text-slate-700">Menu Pengiriman</span>
                 <input
@@ -5649,55 +6007,6 @@ export default function App() {
         <div className="w-5 h-5 border-2 border-slate-300 border-t-slate-900 rounded-full animate-spin" />
         <p className="text-xs text-slate-500">Menyiapkan ruang kerja...</p>
       </div>
-    );
-  }
-
-  if (
-    (!firebaseUser && !allowLocalWithoutLogin) ||
-    isPendingRole ||
-    (showLobbyEditor && isVerifiedAdminForAppearance)
-  ) {
-    return (
-      <>
-        {mapsQuotaExceeded && (
-          <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm">
-            <span>
-              Google Maps Platform quota reached. If you are the app owner, visit{' '}
-              <a
-                href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="underline font-semibold text-amber-950 hover:text-amber-800"
-              >
-                maps developer site
-              </a>{' '}
-              for instructions to update your account.
-            </span>
-          </div>
-        )}
-        <LobbyScreen
-          isSignedIn={Boolean(firebaseUser)}
-          signingIn={signingIn}
-          isPendingRole={isPendingRole}
-          userProfile={userProfile}
-          authError={authError}
-          eventName={dateConfig.eventName}
-          canEditLobby={isVerifiedAdminForAppearance}
-          ownerUid={firebaseUser?.uid}
-          ownerEmail={firebaseUser?.email}
-          onSignIn={() => void handleGoogleSignIn()}
-          onSignOut={() => void handleGoogleSignOut()}
-          onContinueLocal={
-            !firebaseUser && !showLobbyEditor ? () => setAllowLocalWithoutLogin(true) : undefined
-          }
-          startInEditMode={showLobbyEditor && isVerifiedAdminForAppearance}
-          onBackToApp={
-            showLobbyEditor && isVerifiedAdminForAppearance
-              ? () => setShowLobbyEditor(false)
-              : undefined
-          }
-        />
-      </>
     );
   }
 
@@ -6179,6 +6488,70 @@ export default function App() {
 
           {/* Main Scrollable Content */}
           <main className="flex-1 min-w-0 p-3 sm:p-6 lg:p-8 pb-28 lg:pb-10 max-w-[1600px] w-full mx-auto">
+            {/* Active Store Context Bar (equal stores, no primary label) */}
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 shadow-sm">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span
+                  className="w-2.5 h-2.5 rounded-full shrink-0"
+                  style={{ backgroundColor: activeStore.accentColor }}
+                />
+                <div className="min-w-0 flex items-center gap-2 flex-wrap">
+                  <span className="text-sm font-semibold text-slate-900 truncate">
+                    {activeStore.name}
+                  </span>
+                  <span className="text-[11px] font-mono font-semibold text-slate-600 bg-slate-100 px-1.5 py-0.5 rounded">
+                    {activeStore.code}
+                  </span>
+                  {activeStore.city && (
+                    <span className="text-xs text-slate-500 truncate">{activeStore.city}</span>
+                  )}
+                </div>
+              </div>
+              <div className="flex items-center gap-2 flex-wrap">
+                {isAdminAccount && accessibleStores.length > 1 && (
+                  <select
+                    aria-label="Pindah cepat ke toko lain"
+                    value={activeStore.id}
+                    onChange={(e) => {
+                      const next = accessibleStores.find((s) => s.id === e.target.value);
+                      if (next && next.id !== activeStore.id) onSwitchStore(next);
+                    }}
+                    className="px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  >
+                    {accessibleStores.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.name} ({s.code})
+                      </option>
+                    ))}
+                  </select>
+                )}
+                {isAdminAccount && (
+                  <button
+                    type="button"
+                    onClick={onOpenAdminHub}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-800 bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded-lg transition-colors"
+                  >
+                    <Store className="w-3.5 h-3.5" />
+                    <span>Semua Toko</span>
+                    {pendingJoinCount > 0 && (
+                      <span className="ml-0.5 inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 text-[10px] font-bold text-white bg-amber-600 rounded">
+                        {pendingJoinCount}
+                      </span>
+                    )}
+                  </button>
+                )}
+                {!isAdminAccount && accessibleStores.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={onOpenStorePicker}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-slate-50 hover:bg-slate-100 border border-slate-300 rounded-lg transition-colors"
+                  >
+                    <Store className="w-3.5 h-3.5" />
+                    <span>Ganti Toko</span>
+                  </button>
+                )}
+              </div>
+            </div>
             {cloudSyncWarning && (
               <div
                 role="alert"
@@ -6417,7 +6790,7 @@ export default function App() {
               />
             )}
 
-            {((activeTab === 'role-mode' && canAccessRoleMode) || isPendingRole) && (
+            {isPendingRole && (
               <RoleModePanel
                 authReady={authReady}
                 isSignedIn={Boolean(firebaseUser)}
@@ -6429,49 +6802,10 @@ export default function App() {
                 allBooths={allMergedBooths}
                 allUsers={cloudUsers}
                 roleModeEnabled={featureSettings.enableRoleMode}
-                onToggleRoleMode={(enabled) => {
-                  setFeatureSettings((prev) => ({ ...prev, enableRoleMode: enabled }));
-                  if (!enabled) {
-                    setPreviewRole(null);
-                    setPreviewBoothId(null);
-                  }
-                }}
+                onToggleRoleMode={() => {}}
                 roleConfigs={roleConfigs}
-                onUpdateRoleConfigs={(next) => {
-                  const normalized = mergeRoleConfigs(next);
-                  setRoleConfigs(normalized);
-                  if (userProfile?.role === 'SUPER_ADMIN') {
-                    if (roleSyncTimerRef.current) clearTimeout(roleSyncTimerRef.current);
-                    roleSyncTimerRef.current = setTimeout(() => {
-                      void saveCloudRoleConfigs(userProfile, normalized).catch((err) => {
-                        console.error('Role configs cloud save warning:', err);
-                      });
-                    }, 350);
-                  }
-                }}
-                onResetRoleConfigs={() => {
-                  setRoleConfigs(DEFAULT_ROLE_CONFIGS);
-                  if (userProfile?.role === 'SUPER_ADMIN') {
-                    if (roleSyncTimerRef.current) clearTimeout(roleSyncTimerRef.current);
-                    void saveCloudRoleConfigs(userProfile, DEFAULT_ROLE_CONFIGS).catch((err) => {
-                      console.error('Role configs cloud reset warning:', err);
-                    });
-                  }
-                }}
-                previewRole={activePreviewRole}
-                onChangePreviewRole={(nextRole) => {
-                  setPreviewRole(nextRole);
-                  if (nextRole !== 'STAFF_BOOTH') {
-                    setPreviewBoothId(null);
-                  } else if (!previewBoothId && allMergedBooths[0]) {
-                    setPreviewBoothId(allMergedBooths[0].id);
-                  }
-                }}
-                previewBoothId={activePreviewBoothId}
-                onChangePreviewBoothId={(bId) => {
-                  setPreviewRole('STAFF_BOOTH');
-                  setPreviewBoothId(bId);
-                }}
+                previewRole={null}
+                onChangePreviewRole={() => {}}
                 eventName={dateConfig.eventName || 'Event Aktif'}
               />
             )}
@@ -6606,7 +6940,7 @@ export default function App() {
                           : item
                       )
                     );
-                    if (userProfile && userProfile.isActive && userProfile.role !== 'PENDING') {
+                    if (isLegacyStore && userProfile && userProfile.isActive && userProfile.role !== 'PENDING') {
                       await updateCloudCourierShipmentPodPhoto(sh.id, pod);
                     }
                     setLocalActivityLogs(
@@ -6679,7 +7013,10 @@ export default function App() {
 
                     const noteParts: string[] = [];
                     const canCentralWipe = Boolean(
-                      userProfile && userProfile.isActive && isCentralRole(userProfile.role)
+                      isLegacyStore &&
+                        userProfile &&
+                        userProfile.isActive &&
+                        isCentralRole(userProfile.role)
                     );
 
                     if (canCentralWipe && userProfile) {
@@ -6724,7 +7061,7 @@ export default function App() {
                     }
 
                     let cloudNote = '';
-                    if (userProfile?.role === 'SUPER_ADMIN') {
+                    if (isLegacyStore && userProfile?.role === 'SUPER_ADMIN') {
                       const cloudRes = await whitewashCloudEventData(userProfile, {
                         clearShipments: opts.clearShipments,
                         clearEventAndBoothTransfers: opts.clearEventAndBoothTransfers,
@@ -6812,17 +7149,6 @@ export default function App() {
                 }}
               />
             )}
-            {activeTab === 'appearance' && isTabAllowedByRole('appearance') && isVerifiedAdminForAppearance && (
-              <AppearancePanel
-                appearance={appearanceConfig}
-                onChangeAppearance={setAppearanceConfig}
-                canEditGlobal={isVerifiedAdminForAppearance}
-                canEditLobby={isVerifiedAdminForAppearance}
-                ownerUid={firebaseUser?.uid}
-                ownerEmail={firebaseUser?.email}
-                onOpenFullLobbyPreview={() => setShowLobbyEditor(true)}
-              />
-            )}
           </main>
 
           {/* Mobile One-Thumb Quick Navigation Bar */}
@@ -6888,5 +7214,594 @@ export default function App() {
         onLockSession={() => setIsAuthorityUnlocked(false)}
       />
     </div>
+  );
+}
+
+export default function App() {
+  const [authReady, setAuthReady] = useState(false);
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
+  const [signingIn, setSigningIn] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+
+  const [stores, setStores] = useState<StoreWorkspace[]>([]);
+  const [storesLoaded, setStoresLoaded] = useState(false);
+  const [joinRequests, setJoinRequests] = useState<StoreJoinRequest[]>([]);
+  const [cloudUsersForHub, setCloudUsersForHub] = useState<UserProfile[]>([]);
+  const [cloudLocationsForHub, setCloudLocationsForHub] = useState<WarehouseLocation[]>([]);
+
+  // Global App Appearance, Login Appearance, Lobby Editor & Role Mode state (managed inside Admin Panel)
+  const [appearanceConfig, setAppearanceConfig] = useState<AppAppearanceConfig>(() =>
+    loadCachedAppearanceConfig()
+  );
+  const [loginConfig, setLoginConfig] = useState<LoginConfig>(() => loadCachedLoginConfig());
+  const [adminLobbyEditorOpen, setAdminLobbyEditorOpen] = useState(false);
+  const [roleConfigs, setRoleConfigs] = useState<RoleConfigMap>(() =>
+    mergeRoleConfigs(
+      readStorage<Partial<Record<UserRole, Partial<RoleCustomConfig>>>>(
+        STORAGE_KEYS.roleConfigs,
+        {}
+      )
+    )
+  );
+  const [globalRoleModeEnabled, setGlobalRoleModeEnabled] = useState<boolean>(() => {
+    const saved = readStorage<Partial<EventFeatureSettings>>(
+      STORAGE_KEYS.featureSettings,
+      DEFAULT_FEATURE_SETTINGS
+    );
+    return typeof saved.enableRoleMode === 'boolean'
+      ? saved.enableRoleMode
+      : DEFAULT_FEATURE_SETTINGS.enableRoleMode;
+  });
+  const [previewRole, setPreviewRole] = useState<UserRole | null>(null);
+  const [previewBoothId, setPreviewBoothId] = useState<string | null>(null);
+  const roleSyncTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    applyAppearanceToDocument(appearanceConfig);
+  }, [appearanceConfig]);
+
+  useEffect(() => {
+    const unsubAppearance = subscribePublicAppearanceConfig(
+      (remote) => {
+        if (remote) setAppearanceConfig(remote);
+      },
+      () => {
+        // keep cached appearance
+      }
+    );
+    const unsubLogin = subscribePublicLoginConfig(
+      (remote) => {
+        if (remote) setLoginConfig(remote);
+      },
+      () => {
+        // keep cached login config
+      }
+    );
+    return () => {
+      unsubAppearance();
+      unsubLogin();
+    };
+  }, []);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEYS.roleConfigs, JSON.stringify(roleConfigs));
+    } catch {
+      // ignore storage errors
+    }
+  }, [roleConfigs]);
+
+  const [activeStoreId, setActiveStoreId] = useState<string | null>(() =>
+    getStoredActiveStoreId()
+  );
+  const [adminHubOpen, setAdminHubOpen] = useState<boolean>(() =>
+    getStoredAdminHubPreference()
+  );
+  const [staffPickerOpen, setStaffPickerOpen] = useState(false);
+  const [pendingStoreCodeHint, setPendingStoreCodeHint] = useState('');
+  const [legacyMetrics, setLegacyMetrics] = useState<{
+    skuCount: number;
+    shipmentCount: number;
+    saleCount: number;
+  }>(() => ({
+    skuCount: readStorage<StockItem[]>(STORAGE_KEYS.items, []).length,
+    shipmentCount: readStorage<CourierShipment[]>(STORAGE_KEYS.shipments, []).length,
+    saleCount: readStorage<SaleRecord[]>(STORAGE_KEYS.sales, []).length,
+  }));
+
+  const isAdminAccount = Boolean(
+    firebaseUser &&
+      (isLobbyOwnerEmail(firebaseUser.email) ||
+        (userProfile?.isActive === true && userProfile?.role === 'SUPER_ADMIN'))
+  );
+
+  // Real-time Firebase Auth & Own User Profile listener
+  useEffect(() => {
+    let unsubProfile: (() => void) | null = null;
+    const unsubAuth = onAuthStateChanged(auth, (user) => {
+      setFirebaseUser(user);
+      setAuthReady(true);
+      if (unsubProfile) {
+        unsubProfile();
+        unsubProfile = null;
+      }
+      if (!user) {
+        setUserProfile(null);
+        setStores([]);
+        setStoresLoaded(false);
+        setJoinRequests([]);
+        setCloudUsersForHub([]);
+        setCloudLocationsForHub([]);
+        setAdminLobbyEditorOpen(false);
+        setStaffPickerOpen(false);
+        return;
+      }
+      void ensureUserProfile(user)
+        .then((initialProfile) => {
+          setUserProfile(initialProfile);
+          unsubProfile = subscribeOwnUserProfile(user.uid, (liveProfile) => {
+            if (liveProfile) setUserProfile(liveProfile);
+          });
+        })
+        .catch((err) => {
+          console.error('Failed ensuring user profile:', err);
+          setAuthError('Gagal memuat profil pengguna dari server real-time.');
+        });
+    });
+    return () => {
+      unsubAuth();
+      if (unsubProfile) unsubProfile();
+    };
+  }, []);
+
+  // Subscribe to stores, roleConfigs & join requests according to role (zero permission-denied for PENDING users)
+  useEffect(() => {
+    if (!authReady || !firebaseUser || !userProfile) {
+      return;
+    }
+    const unsubJoin = subscribeJoinRequests(userProfile, setJoinRequests, (err) => {
+      console.error('Join requests sync error:', err);
+    });
+
+    const canListStores =
+      isAdminAccount || (userProfile.isActive === true && userProfile.role !== 'PENDING');
+    let unsubStores: (() => void) | null = null;
+    if (canListStores) {
+      unsubStores = subscribeStores(
+        userProfile,
+        (list) => {
+          setStores(list);
+          setStoresLoaded(true);
+        },
+        (err) => {
+          console.error('Stores sync error:', err);
+          setStoresLoaded(true);
+        }
+      );
+    } else {
+      setStores([]);
+      setStoresLoaded(true);
+    }
+
+    let unsubUsers: (() => void) | null = null;
+    let unsubRoleCfg: (() => void) | null = null;
+    if (userProfile.isActive && userProfile.role !== 'PENDING') {
+      unsubRoleCfg = subscribeRoleConfigs(userProfile, {
+        onConfigs: (remote) => setRoleConfigs(mergeRoleConfigs(remote)),
+        onError: () => {},
+      });
+    }
+    if (isAdminAccount && userProfile.isActive) {
+      unsubUsers = subscribeRoleAndBoothData(userProfile, {
+        onLocations: setCloudLocationsForHub,
+        onUsers: setCloudUsersForHub,
+      });
+    }
+
+    return () => {
+      unsubJoin();
+      if (unsubStores) unsubStores();
+      if (unsubUsers) unsubUsers();
+      if (unsubRoleCfg) unsubRoleCfg();
+    };
+  }, [authReady, firebaseUser, userProfile, isAdminAccount]);
+
+  const handleToggleGlobalRoleMode = useCallback((enabled: boolean) => {
+    setGlobalRoleModeEnabled(enabled);
+    if (!enabled) {
+      setPreviewRole(null);
+      setPreviewBoothId(null);
+    }
+    try {
+      const saved = readStorage<Partial<EventFeatureSettings>>(
+        STORAGE_KEYS.featureSettings,
+        DEFAULT_FEATURE_SETTINGS
+      );
+      localStorage.setItem(
+        STORAGE_KEYS.featureSettings,
+        JSON.stringify({ ...DEFAULT_FEATURE_SETTINGS, ...saved, enableRoleMode: enabled })
+      );
+    } catch {
+      // ignore storage quota errors
+    }
+  }, []);
+
+  const handleUpdateRoleConfigs = useCallback(
+    (next: RoleConfigMap) => {
+      const normalized = mergeRoleConfigs(next);
+      setRoleConfigs(normalized);
+      if (userProfile?.role === 'SUPER_ADMIN') {
+        if (roleSyncTimerRef.current) clearTimeout(roleSyncTimerRef.current);
+        roleSyncTimerRef.current = setTimeout(() => {
+          void saveCloudRoleConfigs(userProfile, normalized).catch((err) => {
+            console.error('Role configs cloud save warning:', err);
+          });
+        }, 350);
+      }
+    },
+    [userProfile]
+  );
+
+  const handleResetRoleConfigs = useCallback(() => {
+    setRoleConfigs(DEFAULT_ROLE_CONFIGS);
+    if (userProfile?.role === 'SUPER_ADMIN') {
+      if (roleSyncTimerRef.current) clearTimeout(roleSyncTimerRef.current);
+      void saveCloudRoleConfigs(userProfile, DEFAULT_ROLE_CONFIGS).catch((err) => {
+        console.error('Role configs cloud reset warning:', err);
+      });
+    }
+  }, [userProfile]);
+
+  const handleGoogleSignIn = useCallback(async () => {
+    setAuthError(null);
+    setSigningIn(true);
+    try {
+      await signInWithPopup(auth, googleProvider);
+    } catch (err) {
+      const code =
+        err && typeof err === 'object' && 'code' in err
+          ? String((err as { code?: unknown }).code || '')
+          : '';
+      const msg = err instanceof Error ? err.message : String(err);
+      if (code === 'auth/popup-closed-by-user' || msg.includes('popup-closed-by-user')) return;
+      if (code === 'auth/cancelled-popup-request' || msg.includes('cancelled-popup-request')) return;
+      if (code === 'auth/unauthorized-domain' || msg.includes('unauthorized-domain')) {
+        const host = typeof window !== 'undefined' ? window.location.hostname : 'domain-anda';
+        setAuthError(
+          `Domain "${host}" belum diizinkan di Firebase Authentication. Tambahkan domain ini di Firebase Console → Authentication → Settings → Authorized domains.`
+        );
+      } else if (code === 'auth/popup-blocked' || msg.includes('popup-blocked')) {
+        setAuthError('Popup login Google diblokir oleh browser. Izinkan popup untuk situs ini lalu coba lagi.');
+      } else if (code === 'auth/network-request-failed' || msg.includes('network-request-failed')) {
+        setAuthError('Koneksi jaringan bermasalah saat menghubungi Google. Periksa internet lalu coba lagi.');
+      } else {
+        setAuthError(
+          `Login Google gagal${code ? ` (${code})` : ''}. Coba klik lagi atau periksa Authorized domains di Firebase Console.`
+        );
+      }
+    } finally {
+      setSigningIn(false);
+    }
+  }, []);
+
+  const handleGoogleSignOut = useCallback(async () => {
+    try {
+      await signOut(auth);
+      setActiveStoreId(null);
+      setStoredActiveStoreId(null);
+      setStaffPickerOpen(false);
+    } catch (err) {
+      console.error('Sign out error:', err);
+    }
+  }, []);
+
+  const mergedAdminStores = useMemo<StoreWorkspace[]>(() => {
+    const hasLegacy = stores.some((s) => s.storageMode === 'legacy' || s.id === LEGACY_STORE_ID);
+    const list = hasLegacy ? [...stores] : [buildDefaultLegacyStorePlaceholder(), ...stores];
+    return list.map((s) =>
+      s.storageMode === 'legacy'
+        ? {
+            ...s,
+            skuCount: legacyMetrics.skuCount || s.skuCount,
+            shipmentCount: legacyMetrics.shipmentCount || s.shipmentCount,
+            saleCount: legacyMetrics.saleCount || s.saleCount,
+          }
+        : s
+    );
+  }, [stores, legacyMetrics]);
+
+  const accessibleStores = useMemo<StoreWorkspace[]>(() => {
+    if (isAdminAccount) return mergedAdminStores;
+    return stores.filter((s) => s.status === 'ACTIVE');
+  }, [isAdminAccount, mergedAdminStores, stores]);
+
+  const activeAccessibleStores = useMemo(
+    () => accessibleStores.filter((s) => s.status === 'ACTIVE'),
+    [accessibleStores]
+  );
+
+  // If staff has exactly 1 active assigned store, enter automatically unless they clicked switch
+  const resolvedActiveStore = useMemo<StoreWorkspace | null>(() => {
+    if (activeStoreId) {
+      const exact = accessibleStores.find((s) => s.id === activeStoreId);
+      if (exact) return exact;
+    }
+    if (!isAdminAccount && storesLoaded && !staffPickerOpen && activeAccessibleStores.length === 1) {
+      return activeAccessibleStores[0];
+    }
+    return null;
+  }, [activeStoreId, accessibleStores, isAdminAccount, storesLoaded, staffPickerOpen, activeAccessibleStores]);
+
+  // Auto-enter store matched by pendingStoreCodeHint right after login
+  useEffect(() => {
+    if (!firebaseUser || !storesLoaded || !pendingStoreCodeHint.trim()) return;
+    const targetCode = pendingStoreCodeHint.trim().toUpperCase();
+    const matched = activeAccessibleStores.find((s) => s.code === targetCode);
+    if (matched) {
+      setActiveStoreId(matched.id);
+      setStoredActiveStoreId(matched.id);
+      setAdminHubOpen(false);
+      setStoredAdminHubPreference(false);
+      setStaffPickerOpen(false);
+      setPendingStoreCodeHint('');
+    }
+  }, [firebaseUser, storesLoaded, pendingStoreCodeHint, activeAccessibleStores]);
+
+  const pendingJoinCount = useMemo(
+    () => joinRequests.filter((r) => r.status === 'PENDING').length,
+    [joinRequests]
+  );
+
+  const handleEnterStore = useCallback((store: StoreWorkspace) => {
+    setActiveStoreId(store.id);
+    setStoredActiveStoreId(store.id);
+    setAdminHubOpen(false);
+    setStoredAdminHubPreference(false);
+    setStaffPickerOpen(false);
+  }, []);
+
+  const handleOpenAdminHub = useCallback(() => {
+    setAdminHubOpen(true);
+    setStoredAdminHubPreference(true);
+  }, []);
+
+  const handleSaveStore = useCallback(
+    async (
+      store: StoreWorkspace,
+      options: { isNew: boolean; previousCode?: string; copySkusFromLegacy?: boolean }
+    ) => {
+      if (!userProfile) throw new Error('Silakan login terlebih dahulu.');
+      const saved = await saveStoreWorkspace(userProfile, store, {
+        isNew: options.isNew,
+        previousCode: options.previousCode,
+      });
+
+      if (options.isNew && saved.storageMode === 'scoped') {
+        const nowIso = new Date().toISOString();
+        if (options.copySkusFromLegacy) {
+          const legacyItems = readStorage<StockItem[]>(STORAGE_KEYS.items, []);
+          const zeroed: StockItem[] = legacyItems.map((it, idx) => ({
+            id: it.id,
+            no: idx + 1,
+            barcode: it.barcode || '',
+            plu: it.plu || '',
+            namaBarang: it.namaBarang || 'ITEM',
+            alokasiDcAwal: 0,
+            alokasiDcTambahan: {},
+            alokasiIbt: {},
+            out: {},
+            sales: null,
+            fisik: null,
+            fisikByDate: {},
+            fisikAkhir: null,
+            soh: null,
+            updatedAt: nowIso,
+          }));
+          if (zeroed.length > 0) {
+            await saveStoreStateDoc(userProfile.uid, saved.id, 'stock', { items: zeroed }, 1);
+          }
+        }
+        await saveStoreStateDoc(
+          userProfile.uid,
+          saved.id,
+          'meta',
+          {
+            dateConfig: { ...DEFAULT_DATE_CONFIG, eventName: saved.name },
+            featureSettings: DEFAULT_FEATURE_SETTINGS,
+            navOrder: DEFAULT_NAV_ORDER,
+          },
+          1
+        );
+      }
+    },
+    [userProfile]
+  );
+
+  const handleDeleteStore = useCallback(async (store: StoreWorkspace) => {
+    await deleteStoreWorkspace(store);
+    setActiveStoreId((prev) => {
+      if (prev === store.id) {
+        setStoredActiveStoreId(null);
+        return null;
+      }
+      return prev;
+    });
+  }, []);
+
+  const handleApproveJoinRequest = useCallback(
+    async (req: StoreJoinRequest, targetStore: StoreWorkspace) => {
+      if (!userProfile) return;
+      // Ensure legacy placeholder is persisted first before updating its allowedEmails
+      const existsInCloud = stores.some((s) => s.id === targetStore.id);
+      if (!existsInCloud) {
+        await saveStoreWorkspace(userProfile, targetStore, { isNew: true });
+      }
+      await approveStoreJoinRequest(userProfile, req, targetStore);
+    },
+    [userProfile, stores]
+  );
+
+  const handleRejectJoinRequest = useCallback(async (reqId: string) => {
+    await rejectStoreJoinRequest(reqId);
+  }, []);
+
+  if (!authReady) {
+    return (
+      <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col items-center justify-center gap-3 px-4">
+        <div
+          className="text-xl font-bold tracking-tight text-slate-900"
+          style={{ fontFamily: "'Plus Jakarta Sans', sans-serif" }}
+        >
+          Kartu Stok App
+        </div>
+        <div className="w-5 h-5 border-2 border-slate-300 border-t-slate-900 rounded-full animate-spin" />
+        <p className="text-xs text-slate-500">Menyiapkan ruang kerja...</p>
+      </div>
+    );
+  }
+
+  if (!firebaseUser || !userProfile) {
+    return (
+      <StoreLoginScreen
+        isSignedIn={false}
+        signingIn={signingIn}
+        authError={authError}
+        userProfile={null}
+        assignedStores={[]}
+        myJoinRequests={[]}
+        pendingStoreCodeHint={pendingStoreCodeHint}
+        onChangeStoreCodeHint={setPendingStoreCodeHint}
+        onSignIn={() => void handleGoogleSignIn()}
+        onSignOut={() => void handleGoogleSignOut()}
+        onEnterStore={handleEnterStore}
+        loginConfig={loginConfig}
+      />
+    );
+  }
+
+  if (isAdminAccount && adminLobbyEditorOpen) {
+    return (
+      <LobbyScreen
+        isSignedIn={true}
+        signingIn={signingIn}
+        isPendingRole={false}
+        userProfile={userProfile}
+        authError={authError}
+        eventName={appearanceConfig.brandTitle || 'Kartu Stok App'}
+        canEditLobby={true}
+        ownerUid={firebaseUser.uid}
+        ownerEmail={firebaseUser.email}
+        onSignIn={() => void handleGoogleSignIn()}
+        onSignOut={() => void handleGoogleSignOut()}
+        startInEditMode={true}
+        onBackToApp={() => setAdminLobbyEditorOpen(false)}
+      />
+    );
+  }
+
+  if (isAdminAccount && (adminHubOpen || !resolvedActiveStore)) {
+    return (
+      <AdminStoresHub
+        stores={stores}
+        joinRequests={joinRequests}
+        cloudUsers={cloudUsersForHub}
+        userProfile={userProfile}
+        legacyMetrics={legacyMetrics}
+        onEnterStore={handleEnterStore}
+        onSaveStore={handleSaveStore}
+        onDeleteStore={handleDeleteStore}
+        onApproveJoinRequest={handleApproveJoinRequest}
+        onRejectJoinRequest={handleRejectJoinRequest}
+        onSignOut={() => void handleGoogleSignOut()}
+        authReady={authReady}
+        signingIn={signingIn}
+        onSignIn={() => void handleGoogleSignIn()}
+        cloudLocations={cloudLocationsForHub}
+        roleModeEnabled={globalRoleModeEnabled}
+        onToggleRoleMode={handleToggleGlobalRoleMode}
+        roleConfigs={roleConfigs}
+        onUpdateRoleConfigs={handleUpdateRoleConfigs}
+        onResetRoleConfigs={handleResetRoleConfigs}
+        previewRole={previewRole}
+        onChangePreviewRole={(nextRole) => {
+          setPreviewRole(nextRole);
+          if (nextRole !== 'STAFF_BOOTH') {
+            setPreviewBoothId(null);
+          }
+        }}
+        previewBoothId={previewBoothId}
+        onChangePreviewBoothId={(bId) => {
+          setPreviewRole('STAFF_BOOTH');
+          setPreviewBoothId(bId);
+        }}
+        appearanceConfig={appearanceConfig}
+        onChangeAppearanceConfig={setAppearanceConfig}
+        onOpenFullLobbyPreview={() => setAdminLobbyEditorOpen(true)}
+        loginConfig={loginConfig}
+        onChangeLoginConfig={setLoginConfig}
+      />
+    );
+  }
+
+  if (!isAdminAccount && (!storesLoaded || staffPickerOpen || !resolvedActiveStore)) {
+    if (!storesLoaded) {
+      return (
+        <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col items-center justify-center gap-3 px-4">
+          <div className="w-5 h-5 border-2 border-slate-300 border-t-slate-900 rounded-full animate-spin" />
+          <p className="text-xs text-slate-500">Memuat daftar toko yang diizinkan...</p>
+        </div>
+      );
+    }
+    return (
+      <StoreLoginScreen
+        isSignedIn={true}
+        signingIn={signingIn}
+        authError={authError}
+        userProfile={userProfile}
+        assignedStores={accessibleStores}
+        myJoinRequests={joinRequests}
+        pendingStoreCodeHint={pendingStoreCodeHint}
+        onChangeStoreCodeHint={setPendingStoreCodeHint}
+        onSignIn={() => void handleGoogleSignIn()}
+        onSignOut={() => void handleGoogleSignOut()}
+        onEnterStore={handleEnterStore}
+        isAdmin={false}
+        loginConfig={loginConfig}
+      />
+    );
+  }
+
+  const finalStore = resolvedActiveStore!;
+  const storeDocExists = stores.some((s) => s.id === finalStore.id);
+
+  return (
+    <AppStoreCore
+      key={finalStore.id}
+      activeStore={finalStore}
+      storeDocExists={storeDocExists}
+      accessibleStores={activeAccessibleStores}
+      isAdminAccount={isAdminAccount}
+      pendingJoinCount={pendingJoinCount}
+      authReady={authReady}
+      firebaseUser={firebaseUser}
+      userProfile={userProfile}
+      signingIn={signingIn}
+      authError={authError}
+      onSignIn={() => void handleGoogleSignIn()}
+      onSignOut={() => void handleGoogleSignOut()}
+      onOpenAdminHub={handleOpenAdminHub}
+      onSwitchStore={handleEnterStore}
+      onOpenStorePicker={() => setStaffPickerOpen(true)}
+      onLegacyMetricsChange={setLegacyMetrics}
+      appearanceConfig={appearanceConfig}
+      roleConfigs={roleConfigs}
+      onSyncRoleConfigs={setRoleConfigs}
+      previewRole={previewRole}
+      onChangePreviewRole={setPreviewRole}
+      previewBoothId={previewBoothId}
+      onChangePreviewBoothId={setPreviewBoothId}
+      roleModeEnabled={globalRoleModeEnabled}
+    />
   );
 }

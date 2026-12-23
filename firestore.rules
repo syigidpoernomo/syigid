@@ -809,6 +809,156 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidLoginConfig(data) {
+      return data.keys().hasAll([
+          'id', 'brandName', 'heroTitle', 'heroSubtitle',
+          'highlight1Title', 'highlight1Desc', 'highlight2Title', 'highlight2Desc',
+          'formTitle', 'formSubtitle', 'codeLabel', 'codePlaceholder',
+          'buttonLabel', 'footerNote',
+          'panelBgColor', 'pageBgColor', 'accentColor',
+          'orgScope', 'updatedByUid', 'clientUpdatedAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'brandName', 'heroTitle', 'heroSubtitle',
+          'highlight1Title', 'highlight1Desc', 'highlight2Title', 'highlight2Desc',
+          'formTitle', 'formSubtitle', 'codeLabel', 'codePlaceholder',
+          'buttonLabel', 'footerNote',
+          'panelBgColor', 'pageBgColor', 'accentColor',
+          'orgScope', 'updatedByUid', 'clientUpdatedAt', 'updatedAt'
+        ]) &&
+        data.id == 'login' &&
+        data.brandName is string && data.brandName.size() >= 1 && data.brandName.size() <= 40 &&
+        data.heroTitle is string && data.heroTitle.size() >= 1 && data.heroTitle.size() <= 90 &&
+        data.heroSubtitle is string && data.heroSubtitle.size() >= 1 && data.heroSubtitle.size() <= 280 &&
+        data.highlight1Title is string && data.highlight1Title.size() >= 1 && data.highlight1Title.size() <= 60 &&
+        data.highlight1Desc is string && data.highlight1Desc.size() >= 1 && data.highlight1Desc.size() <= 180 &&
+        data.highlight2Title is string && data.highlight2Title.size() >= 1 && data.highlight2Title.size() <= 60 &&
+        data.highlight2Desc is string && data.highlight2Desc.size() >= 1 && data.highlight2Desc.size() <= 180 &&
+        data.formTitle is string && data.formTitle.size() >= 1 && data.formTitle.size() <= 60 &&
+        data.formSubtitle is string && data.formSubtitle.size() >= 1 && data.formSubtitle.size() <= 200 &&
+        data.codeLabel is string && data.codeLabel.size() >= 1 && data.codeLabel.size() <= 60 &&
+        data.codePlaceholder is string && data.codePlaceholder.size() >= 1 && data.codePlaceholder.size() <= 60 &&
+        data.buttonLabel is string && data.buttonLabel.size() >= 1 && data.buttonLabel.size() <= 40 &&
+        data.footerNote is string && data.footerNote.size() >= 1 && data.footerNote.size() <= 240 &&
+        isValidHexColor(data.panelBgColor) &&
+        isValidHexColor(data.pageBgColor) &&
+        isValidHexColor(data.accentColor) &&
+        isValidOrgScope(data.orgScope) &&
+        isValidId(data.updatedByUid) &&
+        data.clientUpdatedAt is string && data.clientUpdatedAt.size() >= 8 && data.clientUpdatedAt.size() <= 40 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidStoreId(id) {
+      return id is string && id.size() >= 6 && id.size() <= 48 && id.matches('^store-[a-z0-9\\-]+$');
+    }
+
+    function isValidStoreCode(code) {
+      return code is string && code.size() >= 2 && code.size() <= 24 && code.matches('^[A-Z0-9\\-]+$');
+    }
+
+    function isValidStoreDoc(data) {
+      return data.keys().hasAll([
+          'id', 'code', 'name', 'city', 'accentColor', 'status', 'storageMode',
+          'allowedEmails', 'skuCount', 'shipmentCount', 'saleCount', 'notes',
+          'orgScope', 'createdByUid', 'updatedByUid', 'clientUpdatedAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'code', 'name', 'city', 'accentColor', 'status', 'storageMode',
+          'allowedEmails', 'skuCount', 'shipmentCount', 'saleCount', 'notes',
+          'orgScope', 'createdByUid', 'updatedByUid', 'clientUpdatedAt', 'updatedAt'
+        ]) &&
+        isValidStoreId(data.id) &&
+        isValidStoreCode(data.code) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+        data.city is string && data.city.size() <= 80 &&
+        isValidHexColor(data.accentColor) &&
+        data.status is string && data.status in ['ACTIVE', 'ARCHIVED'] &&
+        data.storageMode is string && data.storageMode in ['legacy', 'scoped'] &&
+        isValidStringList(data.allowedEmails, 60, 120) &&
+        data.skuCount is number && data.skuCount >= 0 &&
+        data.shipmentCount is number && data.shipmentCount >= 0 &&
+        data.saleCount is number && data.saleCount >= 0 &&
+        data.notes is string && data.notes.size() <= 300 &&
+        isValidOrgScope(data.orgScope) &&
+        isValidId(data.createdByUid) &&
+        isValidId(data.updatedByUid) &&
+        data.clientUpdatedAt is string && data.clientUpdatedAt.size() >= 8 && data.clientUpdatedAt.size() <= 40 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidStoreCodeDoc(data) {
+      return data.keys().hasAll([
+          'code', 'storeId', 'name', 'status',
+          'orgScope', 'updatedByUid', 'clientUpdatedAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'code', 'storeId', 'name', 'status',
+          'orgScope', 'updatedByUid', 'clientUpdatedAt', 'updatedAt'
+        ]) &&
+        isValidStoreCode(data.code) &&
+        isValidStoreId(data.storeId) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+        data.status is string && data.status in ['ACTIVE', 'ARCHIVED'] &&
+        isValidOrgScope(data.orgScope) &&
+        isValidId(data.updatedByUid) &&
+        data.clientUpdatedAt is string && data.clientUpdatedAt.size() >= 8 && data.clientUpdatedAt.size() <= 40 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidStoreStateDoc(data) {
+      return data.keys().hasAll([
+          'storeId', 'stateId', 'payloadJson', 'version',
+          'orgScope', 'updatedByUid', 'clientUpdatedAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'storeId', 'stateId', 'payloadJson', 'version',
+          'orgScope', 'updatedByUid', 'clientUpdatedAt', 'updatedAt'
+        ]) &&
+        isValidStoreId(data.storeId) &&
+        data.stateId is string && data.stateId in ['stock', 'ops', 'shipments', 'meta'] &&
+        data.payloadJson is string && data.payloadJson.size() <= 800000 &&
+        data.version is number && data.version >= 1 &&
+        isValidOrgScope(data.orgScope) &&
+        isValidId(data.updatedByUid) &&
+        data.clientUpdatedAt is string && data.clientUpdatedAt.size() >= 8 && data.clientUpdatedAt.size() <= 40 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidStoreJoinRequestDoc(data) {
+      return data.keys().hasAll([
+          'id', 'uid', 'email', 'displayName', 'storeId', 'storeCode', 'storeName',
+          'note', 'status', 'orgScope', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'uid', 'email', 'displayName', 'storeId', 'storeCode', 'storeName',
+          'note', 'status', 'orgScope', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.uid) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 120 &&
+        data.displayName is string && data.displayName.size() <= 120 &&
+        isValidStoreId(data.storeId) &&
+        isValidStoreCode(data.storeCode) &&
+        data.storeName is string && data.storeName.size() >= 1 && data.storeName.size() <= 80 &&
+        data.note is string && data.note.size() <= 200 &&
+        data.status is string && data.status in ['PENDING', 'APPROVED', 'REJECTED'] &&
+        isValidOrgScope(data.orgScope) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function canAccessStore(storeId) {
+      return isSuperAdmin() || (
+        isActiveUser() &&
+        userDoc().role != 'PENDING' &&
+        exists(/databases/$(database)/documents/stores/$(storeId)) &&
+        get(/databases/$(database)/documents/stores/$(storeId)).data.orgScope == 'kartustok-internal' &&
+        request.auth.token.email is string &&
+        request.auth.token.email.lower() in get(/databases/$(database)/documents/stores/$(storeId)).data.allowedEmails
+      );
+    }
+
     function isValidStockRecord(data) {
       return data.keys().hasAll([
           'id', 'no', 'barcode', 'plu', 'namaBarang',
@@ -1668,9 +1818,9 @@ service cloud.firestore {
         isCentralWarehouseOrSupervisor();
     }
 
-    // Public Lobby & App Appearance (Zero PII, visible before login, editable strictly by Admin / Super Admin / Owner)
+    // Public Lobby, App Appearance & Login Appearance (Zero PII, visible before login, editable strictly by Admin / Super Admin / Owner)
     match /publicConfig/{configId} {
-      allow get: if isValidId(configId) && configId in ['lobby', 'appearance'];
+      allow get: if isValidId(configId) && configId in ['lobby', 'appearance', 'login'];
       allow list: if false;
 
       allow create, update: if isSuperAdmin() &&
@@ -1678,10 +1828,157 @@ service cloud.firestore {
         incoming().updatedByUid == request.auth.uid &&
         incoming().updatedAt == request.time && (
           (configId == 'lobby' && isValidLobbyConfig(incoming())) ||
-          (configId == 'appearance' && isValidAppearanceConfig(incoming()))
+          (configId == 'appearance' && isValidAppearanceConfig(incoming())) ||
+          (configId == 'login' && isValidLoginConfig(incoming()))
         );
 
       allow delete: if false;
+    }
+
+    // Equal Multi-Store Workspaces (accessible by Admin or strictly by assigned store member emails)
+    match /stores/{storeId} {
+      allow get: if isValidStoreId(storeId) && (
+        isSuperAdmin() || (
+          isActiveUser() &&
+          userDoc().role != 'PENDING' &&
+          resource != null &&
+          resource.data.orgScope == 'kartustok-internal' &&
+          request.auth.token.email is string &&
+          request.auth.token.email.lower() in resource.data.allowedEmails
+        )
+      );
+
+      allow list: if isSuperAdmin() || (
+        isActiveUser() &&
+        userDoc().role != 'PENDING' &&
+        resource.data.orgScope == 'kartustok-internal' &&
+        request.auth.token.email is string &&
+        request.auth.token.email.lower() in resource.data.allowedEmails
+      );
+
+      allow create: if isSuperAdmin() &&
+        isValidStoreId(storeId) &&
+        isValidStoreDoc(incoming()) &&
+        incoming().id == storeId &&
+        incoming().createdByUid == request.auth.uid &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isValidStoreId(storeId) &&
+        existing().orgScope == 'kartustok-internal' &&
+        isValidStoreDoc(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().createdByUid == existing().createdByUid &&
+        incoming().storageMode == existing().storageMode &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().updatedAt == request.time && (
+          isSuperAdmin() || (
+            canAccessStore(storeId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'skuCount', 'shipmentCount', 'saleCount',
+              'updatedByUid', 'clientUpdatedAt', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isSuperAdmin() &&
+        isValidStoreId(storeId) &&
+        existing().orgScope == 'kartustok-internal' &&
+        existing().storageMode == 'scoped';
+
+      match /state/{stateId} {
+        allow get: if isValidStoreId(storeId) &&
+          stateId in ['stock', 'ops', 'shipments', 'meta'] &&
+          canAccessStore(storeId);
+
+        allow list: if false;
+
+        allow create: if isValidStoreId(storeId) &&
+          stateId in ['stock', 'ops', 'shipments', 'meta'] &&
+          canAccessStore(storeId) &&
+          isValidStoreStateDoc(incoming()) &&
+          incoming().storeId == storeId &&
+          incoming().stateId == stateId &&
+          incoming().updatedByUid == request.auth.uid &&
+          incoming().updatedAt == request.time;
+
+        allow update: if isValidStoreId(storeId) &&
+          stateId in ['stock', 'ops', 'shipments', 'meta'] &&
+          existing().orgScope == 'kartustok-internal' &&
+          canAccessStore(storeId) &&
+          isValidStoreStateDoc(incoming()) &&
+          incoming().storeId == existing().storeId &&
+          incoming().stateId == existing().stateId &&
+          incoming().updatedByUid == request.auth.uid &&
+          incoming().updatedAt == request.time;
+
+        allow delete: if isSuperAdmin() &&
+          isValidStoreId(storeId) &&
+          stateId in ['stock', 'ops', 'shipments', 'meta'];
+      }
+    }
+
+    // Zero-PII exact Store Code lookup (get only by signed-in verified users, never listable)
+    match /storeCodes/{code} {
+      allow get: if isVerified() &&
+        isValidStoreCode(code) &&
+        (resource == null || resource.data.orgScope == 'kartustok-internal');
+      allow list: if false;
+
+      allow create, update: if isSuperAdmin() &&
+        isValidStoreCode(code) &&
+        isValidStoreCodeDoc(incoming()) &&
+        incoming().code == code &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().updatedAt == request.time;
+
+      allow delete: if isSuperAdmin() &&
+        isValidStoreCode(code) &&
+        existing().orgScope == 'kartustok-internal';
+    }
+
+    // Store Join Requests (submitted by Google-authenticated staff via exact Store Code, approved by Admin)
+    match /storeJoinRequests/{reqId} {
+      allow get: if isValidId(reqId) && (
+        isSuperAdmin() || (
+          isVerified() &&
+          (resource == null || resource.data.uid == request.auth.uid)
+        )
+      );
+
+      allow list: if isSuperAdmin() || (
+        isVerified() &&
+        resource.data.uid == request.auth.uid
+      );
+
+      allow create: if isVerified() &&
+        isValidId(reqId) &&
+        isValidStoreJoinRequestDoc(incoming()) &&
+        incoming().id == reqId &&
+        incoming().uid == request.auth.uid &&
+        request.auth.token.email is string &&
+        incoming().email == request.auth.token.email.lower() &&
+        incoming().status == 'PENDING' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/storeCodes/$(incoming().storeCode)) &&
+        get(/databases/$(database)/documents/storeCodes/$(incoming().storeCode)).data.storeId == incoming().storeId &&
+        get(/databases/$(database)/documents/storeCodes/$(incoming().storeCode)).data.status == 'ACTIVE';
+
+      allow update: if isSuperAdmin() &&
+        isValidId(reqId) &&
+        existing().orgScope == 'kartustok-internal' &&
+        isValidStoreJoinRequestDoc(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().uid == existing().uid &&
+        incoming().updatedAt == request.time;
+
+      allow delete: if isValidId(reqId) && (
+        isSuperAdmin() || (
+          isVerified() &&
+          existing().uid == request.auth.uid
+        )
+      );
     }
 
     // Startup connection validation probe (read-only check)
