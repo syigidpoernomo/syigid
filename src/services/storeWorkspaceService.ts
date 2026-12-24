@@ -525,6 +525,108 @@ export function subscribeJoinRequests(
   );
 }
 
+export function subscribeStoreJoinRequestsForStore(
+  storeId: string,
+  onData: (list: StoreJoinRequest[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const q = query(
+    collection(db, 'storeJoinRequests'),
+    where('orgScope', '==', ORG_SCOPE),
+    where('storeId', '==', storeId)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list: StoreJoinRequest[] = snap.docs
+        .map((d) => {
+          const data = d.data();
+          return {
+            id: d.id,
+            uid: String(data.uid || ''),
+            email: String(data.email || ''),
+            displayName: String(data.displayName || 'Anggota Tim'),
+            storeId: String(data.storeId || ''),
+            storeCode: String(data.storeCode || ''),
+            storeName: String(data.storeName || ''),
+            note: String(data.note || ''),
+            status:
+              data.status === 'APPROVED' || data.status === 'REJECTED'
+                ? (data.status as JoinRequestStatus)
+                : 'PENDING',
+          };
+        })
+        .sort((a, b) => (a.status === b.status ? 0 : a.status === 'PENDING' ? -1 : 1));
+      onData(list);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, 'storeJoinRequests');
+      } catch (wrapped) {
+        onError?.(wrapped as Error);
+      }
+    }
+  );
+}
+
+export function subscribeTeamUsersForStore(
+  onData: (users: UserProfile[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const q = query(collection(db, 'users'), where('orgScope', '==', ORG_SCOPE));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list: UserProfile[] = snap.docs.map((d) => {
+        const data = d.data();
+        return {
+          uid: String(data.uid || d.id),
+          email: String(data.email || ''),
+          displayName: String(data.displayName || 'Petugas'),
+          role: (data.role || 'PENDING') as UserProfile['role'],
+          assignedBoothIds: Array.isArray(data.assignedBoothIds)
+            ? data.assignedBoothIds.map((id) => String(id)).filter(Boolean)
+            : [],
+          isActive: data.isActive !== false,
+          orgScope: ORG_SCOPE,
+        };
+      });
+      onData(list);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, 'users');
+      } catch (wrapped) {
+        onError?.(wrapped as Error);
+      }
+    }
+  );
+}
+
+export async function updateStoreMemberAuthorization(
+  targetUid: string,
+  role: UserProfile['role'],
+  assignedBoothIds: string[],
+  isActive = true
+): Promise<void> {
+  const path = `users/${targetUid}`;
+  try {
+    const cleanBooths =
+      role === 'STAFF_BOOTH'
+        ? Array.from(new Set(assignedBoothIds.filter(Boolean))).slice(0, 20)
+        : [];
+    await updateDoc(doc(db, 'users', targetUid), {
+      role,
+      assignedBoothIds: cleanBooths,
+      isActive,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+    throw error;
+  }
+}
+
 export async function submitStoreJoinRequest(
   user: { uid: string; email: string; displayName: string },
   storeInfo: StoreCodeInfo,
@@ -556,11 +658,18 @@ export async function submitStoreJoinRequest(
 export async function approveStoreJoinRequest(
   actor: UserProfile,
   req: StoreJoinRequest,
-  targetStore: StoreWorkspace
+  targetStore: StoreWorkspace,
+  assignedRole: UserProfile['role'] = 'STAFF_BOOTH',
+  assignedBoothIds: string[] = []
 ): Promise<void> {
   const emailLower = req.email.trim().toLowerCase();
   const nextEmails = sanitizeEmailList([...targetStore.allowedEmails, emailLower]);
   const nowIso = new Date().toISOString();
+  const safeRole = assignedRole === 'SUPER_ADMIN' ? 'SUPERVISOR_EVENT' : assignedRole;
+  const cleanBooths =
+    safeRole === 'STAFF_BOOTH'
+      ? Array.from(new Set(assignedBoothIds.filter(Boolean))).slice(0, 20)
+      : [];
 
   try {
     const batch = writeBatch(db);
@@ -574,12 +683,15 @@ export async function approveStoreJoinRequest(
       status: 'APPROVED',
       updatedAt: serverTimestamp(),
     });
-    // Also activate user role if they are still PENDING so they can immediately work inside the store
     const targetUserRef = doc(db, 'users', req.uid);
     const targetUserSnap = await getDoc(targetUserRef);
-    if (targetUserSnap.exists() && targetUserSnap.data().role === 'PENDING') {
+    if (
+      targetUserSnap.exists() &&
+      targetUserSnap.data().role !== 'SUPER_ADMIN'
+    ) {
       batch.update(targetUserRef, {
-        role: 'STAFF_GUDANG_EVENT',
+        role: safeRole,
+        assignedBoothIds: cleanBooths,
         isActive: true,
         updatedAt: serverTimestamp(),
       });

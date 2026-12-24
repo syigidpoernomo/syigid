@@ -266,7 +266,7 @@ export const RoleModePanel: React.FC<RoleModePanelProps> = ({
     return (
       <div className="bg-white border border-slate-200 rounded-xl p-10 flex flex-col items-center justify-center gap-3 text-slate-500">
         <Loader2 className="w-6 h-6 animate-spin text-blue-600" />
-        <span className="text-sm font-medium">Menyiapkan koneksi Role Mode...</span>
+        <span className="text-sm font-medium">Menyiapkan koneksi Authorized...</span>
       </div>
     );
   }
@@ -282,7 +282,7 @@ export const RoleModePanel: React.FC<RoleModePanelProps> = ({
                 <ShieldCheck className="w-5 h-5" />
               </div>
               <div>
-                <h2 className="text-base font-bold text-slate-900">Pengaturan Role Mode</h2>
+                <h2 className="text-base font-bold text-slate-900">Pengaturan Authorized</h2>
                 <p className="text-xs text-slate-500">
                   Atur hak akses tim secara real-time untuk event <strong>{eventName}</strong>.
                 </p>
@@ -294,7 +294,7 @@ export const RoleModePanel: React.FC<RoleModePanelProps> = ({
             <div className="flex items-center justify-between sm:justify-end gap-3 px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl shrink-0">
               <div className="text-left sm:text-right">
                 <div className="text-xs font-semibold text-slate-900">
-                  Status Pembatasan Role Mode
+                  Status Pembatasan Authorized
                 </div>
                 <div className="text-[11px] text-slate-500">
                   {roleModeEnabled
@@ -348,8 +348,9 @@ export const RoleModePanel: React.FC<RoleModePanelProps> = ({
                 </h3>
                 <p className="text-xs text-amber-900/90 leading-relaxed">
                   Anda masuk sebagai <strong>{userProfile.displayName}</strong> ({userProfile.email}
-                  ). Minta Admin membuka menu <strong>Role Mode</strong> untuk mengaktifkan role
-                  Anda. Akses akan otomatis terbuka begitu Admin menyimpan.
+                  ). Minta <strong>Admin PIC Event</strong> atau <strong>Developer</strong> membuka
+                  menu <strong>Authorized</strong> untuk mengaktifkan role Anda. Akses akan otomatis
+                  terbuka begitu disimpan.
                 </p>
               </div>
             </div>
@@ -414,7 +415,7 @@ export const RoleModePanel: React.FC<RoleModePanelProps> = ({
               <Eye className="w-4 h-4 text-blue-700 shrink-0 mt-0.5" />
               <div>
                 <div className="text-xs font-semibold text-blue-950">
-                  Pratinjau / Simulasi Role Mode &amp; PIC Booth (Per Brand)
+                  Pratinjau / Simulasi Authorized &amp; PIC Booth (Per Brand)
                 </div>
                 <div className="text-[11px] text-blue-900/80">
                   Lihat aplikasi persis seperti yang dilihat PIC Booth tertentu (hanya melihat

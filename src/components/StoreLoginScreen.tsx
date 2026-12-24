@@ -69,6 +69,40 @@ export const StoreLoginScreen: React.FC<StoreLoginScreenProps> = ({
   const [reqSuccess, setReqSuccess] = useState<string | null>(null);
 
   const activeAssignedStores = assignedStores.filter((s) => s.status === 'ACTIVE');
+  const pendingJoinRequests = myJoinRequests.filter((r) => r.status === 'PENDING');
+  const hasLockedStore = !isAdmin && activeAssignedStores.length > 0;
+
+  // Auto-lookup the Store Code entered before Google Sign-In so staff doesn't have to retype
+  React.useEffect(() => {
+    if (!isSignedIn || !userProfile || hasLockedStore || pendingJoinRequests.length > 0) return;
+    const cleanCode = normalizeStoreCode(pendingStoreCodeHint);
+    if (cleanCode.length < 2 || foundStore?.code === cleanCode || checking) return;
+    let cancelled = false;
+    setChecking(true);
+    setLookupError(null);
+    void lookupStoreByCode(cleanCode)
+      .then((info) => {
+        if (cancelled) return;
+        if (!info) {
+          setLookupError(`Kode Toko "${cleanCode}" tidak ditemukan. Pastikan kode sudah benar.`);
+          return;
+        }
+        if (info.status !== 'ACTIVE') {
+          setLookupError(`Toko "${info.name}" (${info.code}) sedang diarsipkan dan belum aktif.`);
+          return;
+        }
+        setFoundStore(info);
+      })
+      .catch(() => {
+        // user can retry via Cek Kode button
+      })
+      .finally(() => {
+        if (!cancelled) setChecking(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isSignedIn, userProfile, hasLockedStore, pendingJoinRequests.length, pendingStoreCodeHint]);
 
   const handleCheckCodeAndEnter = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -288,7 +322,7 @@ export const StoreLoginScreen: React.FC<StoreLoginScreenProps> = ({
                   style={{ backgroundColor: cfg.accentColor }}
                 >
                   <Building2 className="w-4 h-4" />
-                  Buka Panel Pantau Semua Toko
+                  Buka Panel Menu
                   <ArrowRight className="w-4 h-4" />
                 </button>
               )}
@@ -329,16 +363,44 @@ export const StoreLoginScreen: React.FC<StoreLoginScreenProps> = ({
                 </div>
               )}
 
-              {/* Enter Store Code Form */}
+              {/* Waiting Lobby Banner when staff has submitted Store Code */}
+              {!hasLockedStore && pendingJoinRequests.length > 0 && (
+                <div className="p-4 bg-amber-50 border border-amber-200 rounded-xl space-y-2">
+                  <div className="flex items-center gap-2 text-sm font-bold text-amber-950">
+                    <Clock className="w-4 h-4 text-amber-700 shrink-0" />
+                    Lobby Menunggu Persetujuan
+                  </div>
+                  <p className="text-xs text-amber-900 leading-relaxed">
+                    Permintaan Anda untuk bergabung ke{' '}
+                    <strong>
+                      {pendingJoinRequests[0].storeName} ({pendingJoinRequests[0].storeCode})
+                    </strong>{' '}
+                    sudah masuk. Tunggu <strong>Admin PIC Event</strong> atau{' '}
+                    <strong>Developer</strong> membagikan role Anda di menu{' '}
+                    <strong>Authorized</strong>. Halaman ini otomatis masuk ke ruang kerja begitu
+                    disetujui.
+                  </p>
+                </div>
+              )}
+
+              {/* Locked Notice for Assigned Store Members (only Developer may switch stores) */}
+              {hasLockedStore && (
+                <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl text-[11px] text-slate-600 leading-relaxed">
+                  Akun Anda terkunci pada toko di atas. Perpindahan antar toko hanya dapat dilakukan
+                  oleh <strong>Developer</strong>.
+                </div>
+              )}
+
+              {/* Enter Store Code Form (only shown when account does NOT already belong to a store, or for Developer) */}
+              {(!hasLockedStore && pendingJoinRequests.length === 0) && (
               <form onSubmit={(e) => void handleCheckCodeAndEnter(e)} className="space-y-3 pt-2 border-t border-slate-200">
                 <div>
                   <h3 className="text-sm font-bold text-slate-900">
-                    {activeAssignedStores.length > 0
-                      ? 'Masuk ke Toko Lain dengan Kode Toko'
-                      : 'Masukkan Kode Toko Anda'}
+                    Masukkan Kode Toko Anda
                   </h3>
                   <p className="text-xs text-slate-500 mt-0.5">
-                    Minta Kode Toko kepada Admin untuk terhubung ke ruang kerja toko Anda.
+                    Masukkan Kode Toko lalu ajukan akses. Setelah itu Anda akan menunggu persetujuan
+                    role dari Admin PIC Event di Lobby.
                   </p>
                 </div>
 
@@ -421,6 +483,7 @@ export const StoreLoginScreen: React.FC<StoreLoginScreenProps> = ({
                   </div>
                 )}
               </form>
+              )}
 
               {/* My Join Requests live status */}
               {myJoinRequests.length > 0 && (

@@ -81,6 +81,7 @@ import { JastiperKeepPanel } from './components/JastiperKeepPanel';
 import { LobbyScreen } from './components/LobbyScreen';
 import { StoreLoginScreen } from './components/StoreLoginScreen';
 import { AdminStoresHub } from './components/AdminStoresHub';
+import { StoreAuthorizedPanel } from './components/StoreAuthorizedPanel';
 import {
   approveStoreJoinRequest,
   buildDefaultLegacyStorePlaceholder,
@@ -95,8 +96,10 @@ import {
   setStoredActiveStoreId,
   setStoredAdminHubPreference,
   subscribeJoinRequests,
+  subscribeStoreJoinRequestsForStore,
   subscribeStores,
   subscribeStoreStateDoc,
+  subscribeTeamUsersForStore,
   updateStoreSummaryMetrics,
   type StoreJoinRequest,
   type StoreWorkspace,
@@ -569,6 +572,8 @@ function AppStoreCore({
   }, [activeTab, firebaseUser, userProfile, isLegacyStore]);
   const [cloudLocations, setCloudLocations] = useState<WarehouseLocation[]>([]);
   const [cloudUsers, setCloudUsers] = useState<UserProfile[]>([]);
+  const [storeJoinRequests, setStoreJoinRequests] = useState<StoreJoinRequest[]>([]);
+  const [storeTeamUsers, setStoreTeamUsers] = useState<UserProfile[]>([]);
   const [cloudProducts, setCloudProducts] = useState<MasterProduct[]>([]);
   const [cloudTransfers, setCloudTransfers] = useState<TransferDocument[]>([]);
   const prevCloudShipmentIdsRef = React.useRef<Set<string>>(new Set());
@@ -2180,11 +2185,42 @@ function AppStoreCore({
   const canConfirmBoothReceipt = !activeRolePerms || activeRolePerms.confirmBoothReceipt;
   const canManageBoothSkus = !activeRolePerms || activeRolePerms.manageBoothSkus;
 
+  const canAccessStoreAuthorized = Boolean(
+    firebaseUser &&
+      userProfile &&
+      userProfile.isActive &&
+      (!activePreviewRole || activePreviewRole === 'SUPER_ADMIN') &&
+      (userProfile.role === 'SUPER_ADMIN' ||
+        userProfile.role === 'SUPERVISOR_EVENT' ||
+        userProfile.role === 'ADMIN_GUDANG_TOKO' ||
+        (userProfile.role === 'STAFF_GUDANG_EVENT' && !isScopedEventRole))
+  );
+
+  // Subscribe pending join requests & team users strictly for this store's Authorized menu
+  useEffect(() => {
+    if (!canAccessStoreAuthorized || !activeStore.id) {
+      setStoreJoinRequests([]);
+      setStoreTeamUsers([]);
+      return;
+    }
+    const unsubReqs = subscribeStoreJoinRequestsForStore(
+      activeStore.id,
+      setStoreJoinRequests,
+      () => {}
+    );
+    const unsubTeam = subscribeTeamUsersForStore(setStoreTeamUsers, () => {});
+    return () => {
+      unsubReqs();
+      unsubTeam();
+    };
+  }, [canAccessStoreAuthorized, activeStore.id]);
+
   const isTabAllowedByRole = useCallback(
     (key: TabKey): boolean => {
-      // Role Mode & Tampilan Lobby are centralized inside the Admin Panel
-      if (key === 'role-mode') return false;
+      // Tampilan (Tema/Lobby/Login) is strictly centralized in Panel Developer
       if (key === 'appearance') return false;
+      // Store-level Authorized menu is available to Developer, Admin PIC Event, PIC Storage Toko, and unscoped PIC Event
+      if (key === 'role-mode') return canAccessStoreAuthorized;
       if (isPendingRole) return false;
       if (
         key === 'transporter' &&
@@ -2239,6 +2275,7 @@ function AppStoreCore({
       effectiveRole,
       isRealOrLocalAdmin,
       activeRolePerms,
+      canAccessStoreAuthorized,
     ]
   );
 
@@ -5740,9 +5777,12 @@ function AppStoreCore({
     },
     'role-mode': {
       key: 'role-mode',
-      label: 'Role Mode',
+      label: 'Authorized',
       icon: Users,
-      meta: pendingUsersBadge,
+      meta:
+        storeJoinRequests.filter((r) => r.status === 'PENDING').length > 0
+          ? String(storeJoinRequests.filter((r) => r.status === 'PENDING').length)
+          : pendingUsersBadge,
     },
   };
 
@@ -5768,8 +5808,8 @@ function AppStoreCore({
     transporter: 'Pengiriman',
     'whitewash-event': 'Pemutihan Event',
     'activity-log': 'Log Aktivitas',
-    appearance: 'Tampilan & Lobby',
-    'role-mode': 'Role Mode',
+    appearance: 'Tampilan',
+    'role-mode': 'Authorized',
   };
 
   const renderAuthorityFooter = (onActionDone?: () => void) => (
@@ -6532,22 +6572,12 @@ function AppStoreCore({
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-800 bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded-lg transition-colors"
                   >
                     <Store className="w-3.5 h-3.5" />
-                    <span>Semua Toko</span>
+                    <span>Menu</span>
                     {pendingJoinCount > 0 && (
                       <span className="ml-0.5 inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 text-[10px] font-bold text-white bg-amber-600 rounded">
                         {pendingJoinCount}
                       </span>
                     )}
-                  </button>
-                )}
-                {!isAdminAccount && (
-                  <button
-                    type="button"
-                    onClick={onOpenStorePicker}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-slate-50 hover:bg-slate-100 border border-slate-300 rounded-lg transition-colors"
-                  >
-                    <Store className="w-3.5 h-3.5" />
-                    <span>Ganti Toko</span>
                   </button>
                 )}
               </div>
@@ -6787,6 +6817,17 @@ function AppStoreCore({
                     ? () => setActiveTab('sales')
                     : undefined
                 }
+              />
+            )}
+
+            {activeTab === 'role-mode' && canAccessStoreAuthorized && userProfile && (
+              <StoreAuthorizedPanel
+                activeStore={activeStore}
+                currentUser={userProfile}
+                allUsers={storeTeamUsers.length > 0 ? storeTeamUsers : cloudUsers}
+                joinRequests={storeJoinRequests}
+                allBooths={allMergedBooths}
+                roleLabels={roleLabels}
               />
             )}
 

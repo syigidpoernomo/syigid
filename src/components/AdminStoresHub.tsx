@@ -43,7 +43,8 @@ import { RoleModePanel } from './RoleModePanel';
 import { AppearancePanel } from './AppearancePanel';
 import { LoginAppearanceEditor } from './LoginAppearanceEditor';
 
-type AdminHubTab = 'stores' | 'roles' | 'appearance' | 'login';
+type AdminHubTab = 'stores' | 'roles' | 'appearance';
+type AppearanceSubTab = 'app-lobby' | 'login';
 
 interface AdminStoresHubProps {
   stores: StoreWorkspace[];
@@ -129,6 +130,7 @@ export const AdminStoresHub: React.FC<AdminStoresHubProps> = ({
   onChangeLoginConfig,
 }) => {
   const [activeTab, setActiveTab] = useState<AdminHubTab>('stores');
+  const [appearanceSubTab, setAppearanceSubTab] = useState<AppearanceSubTab>('app-lobby');
   const [search, setSearch] = useState('');
   const [filterStatus, setFilterStatus] = useState<'ACTIVE' | 'ARCHIVED' | 'ALL'>('ACTIVE');
   const [formOpen, setFormOpen] = useState(false);
@@ -356,10 +358,10 @@ export const AdminStoresHub: React.FC<AdminStoresHubProps> = ({
             </div>
             <div className="min-w-0">
               <h1 className="text-sm sm:text-base font-bold text-slate-900 truncate">
-                Pantau Semua Toko
+                Menu
               </h1>
               <p className="text-[11px] text-slate-500 truncate">
-                Panel Admin · {userProfile.displayName} ({userProfile.email})
+                Panel Developer · {userProfile.displayName} ({userProfile.email})
               </p>
             </div>
           </div>
@@ -394,26 +396,20 @@ export const AdminStoresHub: React.FC<AdminStoresHubProps> = ({
               [
                 {
                   id: 'stores' as AdminHubTab,
-                  label: 'Pantau Toko',
+                  label: 'Menu',
                   icon: Building2,
                   badge: pendingRequests.length,
                 },
                 {
                   id: 'roles' as AdminHubTab,
-                  label: 'Role Mode',
+                  label: 'Authorized',
                   icon: ShieldCheck,
                   badge: pendingUsersCount,
                 },
                 {
                   id: 'appearance' as AdminHubTab,
-                  label: 'Tampilan & Lobby',
+                  label: 'Tampilan',
                   icon: Palette,
-                  badge: 0,
-                },
-                {
-                  id: 'login' as AdminHubTab,
-                  label: 'Tampilan Login',
-                  icon: LogIn,
                   badge: 0,
                 },
               ]
@@ -466,28 +462,57 @@ export const AdminStoresHub: React.FC<AdminStoresHubProps> = ({
             onChangePreviewRole={onChangePreviewRole}
             previewBoothId={previewBoothId}
             onChangePreviewBoothId={onChangePreviewBoothId}
-            eventName="Panel Admin (Semua Toko)"
+            eventName="Panel Developer (Semua Toko)"
           />
         )}
 
         {activeTab === 'appearance' && (
-          <AppearancePanel
-            appearance={appearanceConfig}
-            onChangeAppearance={onChangeAppearanceConfig}
-            canEditGlobal={true}
-            canEditLobby={true}
-            ownerUid={userProfile.uid}
-            ownerEmail={userProfile.email}
-            onOpenFullLobbyPreview={onOpenFullLobbyPreview}
-          />
-        )}
+          <div className="space-y-4">
+            <div className="inline-flex items-center gap-1 p-1 bg-white border border-slate-200 rounded-xl">
+              <button
+                type="button"
+                onClick={() => setAppearanceSubTab('app-lobby')}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors ${
+                  appearanceSubTab === 'app-lobby'
+                    ? 'bg-slate-900 text-white'
+                    : 'text-slate-600 hover:bg-slate-100'
+                }`}
+              >
+                <Palette className="w-3.5 h-3.5" />
+                Tema Aplikasi &amp; Lobby
+              </button>
+              <button
+                type="button"
+                onClick={() => setAppearanceSubTab('login')}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors ${
+                  appearanceSubTab === 'login'
+                    ? 'bg-slate-900 text-white'
+                    : 'text-slate-600 hover:bg-slate-100'
+                }`}
+              >
+                <LogIn className="w-3.5 h-3.5" />
+                Halaman Login
+              </button>
+            </div>
 
-        {activeTab === 'login' && (
-          <LoginAppearanceEditor
-            loginConfig={loginConfig}
-            onChangeLoginConfig={onChangeLoginConfig}
-            ownerUid={userProfile.uid}
-          />
+            {appearanceSubTab === 'app-lobby' ? (
+              <AppearancePanel
+                appearance={appearanceConfig}
+                onChangeAppearance={onChangeAppearanceConfig}
+                canEditGlobal={true}
+                canEditLobby={true}
+                ownerUid={userProfile.uid}
+                ownerEmail={userProfile.email}
+                onOpenFullLobbyPreview={onOpenFullLobbyPreview}
+              />
+            ) : (
+              <LoginAppearanceEditor
+                loginConfig={loginConfig}
+                onChangeLoginConfig={onChangeLoginConfig}
+                ownerUid={userProfile.uid}
+              />
+            )}
+          </div>
         )}
 
         {activeTab === 'stores' && (

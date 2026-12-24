@@ -103,6 +103,10 @@ service cloud.firestore {
       return isStaffEvent() && userDoc().assignedBoothIds is list && userDoc().assignedBoothIds.size() > 0;
     }
 
+    function isStoreTeamManager() {
+      return isSupervisorEvent() || isAdminToko() || (isStaffEvent() && !isScopedEventStaff());
+    }
+
     function isUnscopedEventStaff() {
       return isStaffEvent() && (!(userDoc().assignedBoothIds is list) || userDoc().assignedBoothIds.size() == 0);
     }
@@ -1024,8 +1028,8 @@ service cloud.firestore {
     // 1. Users Collection (PII Isolated, Zero Self-Privilege Escalation)
     // =========================================================================
     match /users/{uid} {
-      allow get: if isVerified() && isValidId(uid) && (isOwner(uid) || isSuperAdmin());
-      allow list: if isVerified() && isSuperAdmin() && existing().orgScope == 'kartustok-internal';
+      allow get: if isVerified() && isValidId(uid) && (isOwner(uid) || isSuperAdmin() || isStoreTeamManager());
+      allow list: if isVerified() && (isSuperAdmin() || isStoreTeamManager()) && existing().orgScope == 'kartustok-internal';
 
       allow create: if isVerified() &&
         isValidId(uid) &&
@@ -1050,6 +1054,16 @@ service cloud.firestore {
         (
           (isSuperAdmin() &&
             incoming().diff(existing()).affectedKeys().hasOnly(['role', 'assignedBoothIds', 'isActive', 'displayName', 'updatedAt'])) ||
+          (isSupervisorEvent() &&
+            !isOwner(uid) &&
+            existing().role != 'SUPER_ADMIN' &&
+            incoming().role in ['ADMIN_GUDANG_TOKO', 'STAFF_GUDANG_EVENT', 'SUPERVISOR_EVENT', 'STAFF_BOOTH', 'TRANSPORTER', 'PENDING'] &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['role', 'assignedBoothIds', 'isActive', 'updatedAt'])) ||
+          ((isAdminToko() || (isStaffEvent() && !isScopedEventStaff())) &&
+            !isOwner(uid) &&
+            existing().role in ['PENDING', 'STAFF_BOOTH', 'TRANSPORTER'] &&
+            incoming().role in ['STAFF_BOOTH', 'TRANSPORTER', 'PENDING'] &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['role', 'assignedBoothIds', 'isActive', 'updatedAt'])) ||
           (isOwner(uid) &&
             incoming().role == existing().role &&
             incoming().assignedBoothIds == existing().assignedBoothIds &&
@@ -1874,6 +1888,15 @@ service cloud.firestore {
         incoming().updatedAt == request.time && (
           isSuperAdmin() || (
             canAccessStore(storeId) &&
+            isStoreTeamManager() &&
+            incoming().name == existing().name &&
+            incoming().code == existing().code &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'allowedEmails', 'skuCount', 'shipmentCount', 'saleCount',
+              'updatedByUid', 'clientUpdatedAt', 'updatedAt'
+            ])
+          ) || (
+            canAccessStore(storeId) &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'skuCount', 'shipmentCount', 'saleCount',
               'updatedByUid', 'clientUpdatedAt', 'updatedAt'
@@ -1943,12 +1966,18 @@ service cloud.firestore {
         isSuperAdmin() || (
           isVerified() &&
           (resource == null || resource.data.uid == request.auth.uid)
+        ) || (
+          isStoreTeamManager() &&
+          (resource == null || canAccessStore(resource.data.storeId))
         )
       );
 
       allow list: if isSuperAdmin() || (
         isVerified() &&
         resource.data.uid == request.auth.uid
+      ) || (
+        isStoreTeamManager() &&
+        canAccessStore(resource.data.storeId)
       );
 
       allow create: if isVerified() &&
@@ -1965,13 +1994,21 @@ service cloud.firestore {
         get(/databases/$(database)/documents/storeCodes/$(incoming().storeCode)).data.storeId == incoming().storeId &&
         get(/databases/$(database)/documents/storeCodes/$(incoming().storeCode)).data.status == 'ACTIVE';
 
-      allow update: if isSuperAdmin() &&
-        isValidId(reqId) &&
+      allow update: if isValidId(reqId) &&
         existing().orgScope == 'kartustok-internal' &&
         isValidStoreJoinRequestDoc(incoming()) &&
         incoming().id == existing().id &&
         incoming().uid == existing().uid &&
-        incoming().updatedAt == request.time;
+        incoming().updatedAt == request.time && (
+          isSuperAdmin() || (
+            isStoreTeamManager() &&
+            canAccessStore(existing().storeId) &&
+            incoming().storeId == existing().storeId &&
+            incoming().storeCode == existing().storeCode &&
+            incoming().email == existing().email &&
+            incoming().status in ['APPROVED', 'REJECTED']
+          )
+        );
 
       allow delete: if isValidId(reqId) && (
         isSuperAdmin() || (

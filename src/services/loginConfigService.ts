@@ -34,17 +34,17 @@ export const DEFAULT_LOGIN_CONFIG: LoginConfig = {
   highlight1Title: 'Data Terisolasi Penuh',
   highlight1Desc:
     'Data antar toko terisolasi penuh dan hanya dapat dibuka oleh tim toko terkait atau Admin.',
-  highlight2Title: 'Pantau Semua Toko',
+  highlight2Title: 'Panel Menu Developer',
   highlight2Desc:
-    'Admin dapat memantau seluruh toko dan berpindah ruang kerja dari satu panel terpusat.',
+    'Developer dapat memantau seluruh toko dan berpindah ruang kerja dari satu Menu terpusat.',
   formTitle: 'Masuk ke Aplikasi',
   formSubtitle:
-    'Masukkan Kode Toko jika ada (opsional untuk Admin), lalu lanjutkan dengan akun Google.',
-  codeLabel: 'Kode Toko (Opsional untuk Admin)',
+    'Masukkan Kode Toko Anda (opsional untuk Developer), lalu lanjutkan dengan akun Google.',
+  codeLabel: 'Kode Toko (Opsional untuk Developer)',
   codePlaceholder: 'Contoh: TOKO-01 atau BDG-01',
   buttonLabel: 'Masuk dengan Google',
   footerNote:
-    'Admin akan langsung diarahkan ke panel Pantau Semua Toko. Tim toko langsung masuk ke ruang kerja toko sesuai Kode Toko yang diizinkan.',
+    'Developer langsung diarahkan ke Menu. Staff baru dengan Kode Toko akan menunggu persetujuan role oleh Admin PIC Event di Lobby.',
   panelBgColor: '#0f172a',
   pageBgColor: '#f8fafc',
   accentColor: '#0f172a',

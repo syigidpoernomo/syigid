@@ -204,12 +204,12 @@ export interface AuditLogEntry {
 }
 
 export const ROLE_LABELS: Record<UserRole, string> = {
-  SUPER_ADMIN: 'Admin / Koordinator Event',
-  ADMIN_GUDANG_TOKO: 'Admin Storage Toko',
+  SUPER_ADMIN: 'Developer',
+  ADMIN_GUDANG_TOKO: 'PIC Storage Toko',
   STAFF_GUDANG_EVENT: 'PIC Storage Event',
-  SUPERVISOR_EVENT: 'Supervisor Event',
+  SUPERVISOR_EVENT: 'Admin PIC Event',
   STAFF_BOOTH: 'PIC Storage Booth',
-  TRANSPORTER: 'Transporter / Kurir',
+  TRANSPORTER: 'Kurir / Transporter',
   PENDING: 'Menunggu Persetujuan',
 };
 
@@ -496,7 +496,7 @@ export const DEFAULT_ROLE_CONFIGS: RoleConfigMap = {
   SUPER_ADMIN: {
     label: ROLE_LABELS.SUPER_ADMIN,
     description:
-      'Akses penuh ke semua menu, Pengaturan Event, daftar Booth, dan penetapan Role tim.',
+      'Pemantau & pengendali penuh seluruh toko, menu Authorized global, Tampilan, serta ubah/hapus Nama & Kode Toko.',
     isDeleted: false,
     permissions: {
       dashboard: true,
@@ -522,7 +522,7 @@ export const DEFAULT_ROLE_CONFIGS: RoleConfigMap = {
   SUPERVISOR_EVENT: {
     label: ROLE_LABELS.SUPERVISOR_EVENT,
     description:
-      'Mengawasi operasional event, Dashboard, seluruh transaksi, Pengaturan Event, dan daftar Booth.',
+      'Mengatur operasional dan tim tokonya sendiri (termasuk menyetujui staff baru & membagi role di menu Authorized toko).',
     permissions: {
       dashboard: true,
       storageToko: true,
@@ -546,7 +546,7 @@ export const DEFAULT_ROLE_CONFIGS: RoleConfigMap = {
   ADMIN_GUDANG_TOKO: {
     label: ROLE_LABELS.ADMIN_GUDANG_TOKO,
     description:
-      'Mengelola Dashboard, Storage Toko, Barang Masuk, Barang Keluar (termasuk Bypass ke Booth), dan Pengiriman.',
+      'Mengelola Storage Toko, Barang Masuk/Keluar, Pengiriman, serta mengatur PIC Booth & Kurir di menu Authorized toko.',
     permissions: {
       dashboard: true,
       storageToko: true,
@@ -570,7 +570,7 @@ export const DEFAULT_ROLE_CONFIGS: RoleConfigMap = {
   STAFF_GUDANG_EVENT: {
     label: ROLE_LABELS.STAFF_GUDANG_EVENT,
     description:
-      'Mengelola Storage Event (konfirmasi terima barang dari Transporter), Stok Harian, Barang Masuk/Keluar, dan Penjualan.',
+      'Mengelola Storage Event, Stok Harian, Penjualan, serta mengatur PIC Booth & Kurir di menu Authorized toko.',
     permissions: {
       dashboard: true,
       storageToko: true,
