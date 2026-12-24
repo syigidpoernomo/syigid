@@ -957,7 +957,7 @@ export const AppearancePanel: React.FC<AppearancePanelProps> = ({
                         {appDraft.brandBadgeText}
                       </span>
                     )}
-                    <span className="font-bold truncate">{appDraft.brandTitle || 'EventApp'}</span>
+                    <span className="font-bold truncate">{appDraft.brandTitle || 'EventApps'}</span>
                   </div>
                   <div
                     className="px-2 py-1 rounded font-semibold"
@@ -992,7 +992,7 @@ export const AppearancePanel: React.FC<AppearancePanelProps> = ({
                     }}
                   >
                     <span className="font-semibold truncate">
-                      {appDraft.brandSubtitle || 'Manajemen Stok'}
+                      {appDraft.brandSubtitle || 'Guardian Indonesia'}
                     </span>
                     <span
                       className="px-2 py-0.5 rounded text-[9px] font-semibold"

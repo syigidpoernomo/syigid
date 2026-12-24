@@ -214,8 +214,8 @@ export const DEFAULT_APP_APPEARANCE: AppAppearanceConfig = {
   fontId: 'dm-sans',
   density: 'comfortable',
   cornerStyle: 'default',
-  brandTitle: 'EventApp',
-  brandSubtitle: 'Manajemen Stok & Event',
+  brandTitle: 'EventApps',
+  brandSubtitle: 'Guardian Indonesia',
   brandBadgeText: '',
 };
 
@@ -381,6 +381,14 @@ export function applyAppearanceToDocument(config: AppAppearanceConfig): void {
   root.dataset.appDensity = config.density;
   root.dataset.appCorner = config.cornerStyle;
   root.dataset.appPreset = config.presetId;
+
+  const titlePart = (config.brandTitle || '').trim();
+  const subPart = (config.brandSubtitle || '').trim();
+  if (titlePart && subPart) {
+    document.title = `${titlePart} - ${subPart}`;
+  } else if (titlePart) {
+    document.title = titlePart;
+  }
 }
 
 export function subscribePublicAppearanceConfig(

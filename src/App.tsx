@@ -6094,7 +6094,7 @@ function AppStoreCore({
           className="text-xl font-bold tracking-tight text-slate-900"
           style={{ fontFamily: "'Plus Jakarta Sans', sans-serif" }}
         >
-          {appearanceConfig.brandTitle || 'EventApp'}
+          {appearanceConfig.brandTitle || 'EventApps'}
         </div>
         <div className="w-5 h-5 border-2 border-slate-300 border-t-slate-900 rounded-full animate-spin" />
         <p className="text-xs text-slate-500">Menyiapkan ruang kerja...</p>
@@ -6133,7 +6133,7 @@ function AppStoreCore({
             )}
             <div className="min-w-0 flex flex-col justify-center">
               <span className="text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap leading-tight truncate">
-                {appearanceConfig.brandTitle || 'EventApp'}
+                {appearanceConfig.brandTitle || 'EventApps'}
               </span>
               {appearanceConfig.brandSubtitle && (
                 <span className="text-[10px] text-slate-500 truncate leading-tight">
@@ -6324,7 +6324,7 @@ function AppStoreCore({
             <div className="relative w-72 max-w-[85vw] bg-white h-full flex flex-col border-r border-slate-200 z-10">
               <div className="h-16 px-5 flex items-center justify-between border-b border-slate-200">
                 <span className="text-lg font-bold tracking-tight text-slate-900 truncate">
-                  {appearanceConfig.brandTitle || 'EventApp'}
+                  {appearanceConfig.brandTitle || 'EventApps'}
                 </span>
                 <button
                   type="button"

@@ -399,12 +399,12 @@ export const LOBBY_STYLE_TEMPLATES: LobbyStyleTemplate[] = [
 ];
 
 export const DEFAULT_LOBBY_CONFIG: LobbyConfig = {
-  brandName: 'EventApp',
+  brandName: 'EventApps',
   eyebrow: 'Ruang Kerja Event',
   title: 'Stok toko, event, dan booth dalam satu tempat.',
   subtitle:
     'Catat pengiriman, konfirmasi terima barang serentak, dan pantau stok tiap booth tanpa tercampur.',
-  footerText: 'Manajemen Stok & Distribusi Event',
+  footerText: 'Guardian Indonesia',
   showHeroImage: true,
   heroImageUrl: '',
   heroImageFit: 'cover',
