@@ -42,6 +42,7 @@ import type {
   CourierShipment,
   DailyOpnameSession,
   DateColumnsConfig,
+  EventArchiveEntry,
   OutboundRecord,
   PaymentMethod,
   SaleChannel,
@@ -67,21 +68,47 @@ import {
   mergeStockItems,
   sortStockItemsAlphabetically,
 } from './utils/stockEngine';
-import { StockCardTable } from './components/StockCardTable';
-import { CsvExcelInputPanel } from './components/CsvExcelInputPanel';
-import { OutboundPanel } from './components/OutboundPanel';
-import { SalesPanel } from './components/SalesPanel';
-import { TransporterPanel } from './components/TransporterPanel';
-import { DailyStockPanel } from './components/DailyStockPanel';
-import { RoleModePanel } from './components/RoleModePanel';
-import { StorageTokoPanel } from './components/StorageTokoPanel';
-import { StorageEventPanel } from './components/StorageEventPanel';
-import { StorageBoothPanel } from './components/StorageBoothPanel';
-import { JastiperKeepPanel } from './components/JastiperKeepPanel';
+const StockCardTable = React.lazy(() =>
+  import('./components/StockCardTable').then((m) => ({ default: m.StockCardTable }))
+);
+const CsvExcelInputPanel = React.lazy(() =>
+  import('./components/CsvExcelInputPanel').then((m) => ({ default: m.CsvExcelInputPanel }))
+);
+const OutboundPanel = React.lazy(() =>
+  import('./components/OutboundPanel').then((m) => ({ default: m.OutboundPanel }))
+);
+const SalesPanel = React.lazy(() =>
+  import('./components/SalesPanel').then((m) => ({ default: m.SalesPanel }))
+);
+const TransporterPanel = React.lazy(() =>
+  import('./components/TransporterPanel').then((m) => ({ default: m.TransporterPanel }))
+);
+const DailyStockPanel = React.lazy(() =>
+  import('./components/DailyStockPanel').then((m) => ({ default: m.DailyStockPanel }))
+);
+const RoleModePanel = React.lazy(() =>
+  import('./components/RoleModePanel').then((m) => ({ default: m.RoleModePanel }))
+);
+const StorageTokoPanel = React.lazy(() =>
+  import('./components/StorageTokoPanel').then((m) => ({ default: m.StorageTokoPanel }))
+);
+const StorageEventPanel = React.lazy(() =>
+  import('./components/StorageEventPanel').then((m) => ({ default: m.StorageEventPanel }))
+);
+const StorageBoothPanel = React.lazy(() =>
+  import('./components/StorageBoothPanel').then((m) => ({ default: m.StorageBoothPanel }))
+);
+const JastiperKeepPanel = React.lazy(() =>
+  import('./components/JastiperKeepPanel').then((m) => ({ default: m.JastiperKeepPanel }))
+);
 import { LobbyScreen } from './components/LobbyScreen';
 import { StoreLoginScreen } from './components/StoreLoginScreen';
-import { AdminStoresHub } from './components/AdminStoresHub';
-import { StoreAuthorizedPanel } from './components/StoreAuthorizedPanel';
+const AdminStoresHub = React.lazy(() =>
+  import('./components/AdminStoresHub').then((m) => ({ default: m.AdminStoresHub }))
+);
+const StoreAuthorizedPanel = React.lazy(() =>
+  import('./components/StoreAuthorizedPanel').then((m) => ({ default: m.StoreAuthorizedPanel }))
+);
 import {
   approveStoreJoinRequest,
   buildDefaultLegacyStorePlaceholder,
@@ -100,11 +127,15 @@ import {
   subscribeStores,
   subscribeStoreStateDoc,
   subscribeTeamUsersForStore,
+  syncStoreMembersStoreId,
+  syncUsersStoreIdsForStores,
   updateStoreSummaryMetrics,
   type StoreJoinRequest,
   type StoreWorkspace,
 } from './services/storeWorkspaceService';
-import { ActivityLogPanel } from './components/ActivityLogPanel';
+const ActivityLogPanel = React.lazy(() =>
+  import('./components/ActivityLogPanel').then((m) => ({ default: m.ActivityLogPanel }))
+);
 import {
   appendLocalActivityLog,
   clearLocalActivityLogs,
@@ -123,10 +154,10 @@ import {
   subscribePublicAppearanceConfig,
   type AppAppearanceConfig,
 } from './services/themeConfigService';
-import {
-  EventWhitewashPanel,
-  type EventWhitewashOptions,
-} from './components/EventWhitewashPanel';
+import type { EventWhitewashOptions } from './components/EventWhitewashPanel';
+const EventWhitewashPanel = React.lazy(() =>
+  import('./components/EventWhitewashPanel').then((m) => ({ default: m.EventWhitewashPanel }))
+);
 import {
   PinAuthorityModal,
   loadPinConfig,
@@ -269,6 +300,7 @@ const STORAGE_KEYS = {
   roleConfigs: 'kartustok_role_configs_v1',
   whitewashCutoff: 'kartustok_whitewash_cutoff_v1',
   whitewashVersion: 'kartustok_whitewash_version_v1',
+  eventArchives: 'kartustok_event_archives_v1',
   showEventSettings: 'kartustok_show_event_settings_v1',
 };
 
@@ -539,6 +571,9 @@ function AppStoreCore({
   const [whitewashVersion, setWhitewashVersion] = useState<number>(() =>
     readStorage<number>(wsKey(STORAGE_KEYS.whitewashVersion), 0)
   );
+  const [eventArchives, setEventArchives] = useState<EventArchiveEntry[]>(() =>
+    readStorage<EventArchiveEntry[]>(wsKey(STORAGE_KEYS.eventArchives), [])
+  );
   const [whitewashSyncNotice, setWhitewashSyncNotice] = useState<string | null>(null);
   const [cloudSyncError, setCloudSyncError] = useState<string | null>(null);
   const whitewashCutoffIsoRef = React.useRef<string>(whitewashCutoffIso);
@@ -683,7 +718,7 @@ function AppStoreCore({
     async (next: PinAuthorityConfig) => {
       setPinSaveError(null);
       if (!userProfile || userProfile.role !== 'SUPER_ADMIN') {
-        const msg = 'Hanya Admin Utama (SUPER_ADMIN) yang dapat mengubah PIN kunci global.';
+        const msg = 'Hanya Developer yang dapat mengubah PIN kunci global.';
         setPinSaveError(msg);
         throw new Error(msg);
       }
@@ -1014,6 +1049,14 @@ function AppStoreCore({
     }
   }, [whitewashVersion, wsKey]);
 
+  useEffect(() => {
+    try {
+      localStorage.setItem(wsKey(STORAGE_KEYS.eventArchives), JSON.stringify(eventArchives));
+    } catch {
+      // ignore
+    }
+  }, [eventArchives, wsKey]);
+
   // Keep Admin Hub metrics updated accurately
   useEffect(() => {
     if (isLegacyStore) {
@@ -1294,6 +1337,7 @@ function AppStoreCore({
       pinConfig?: PinAuthorityConfig;
       whitewashCutoffIso?: string;
       whitewashVersion?: number;
+      eventArchives?: EventArchiveEntry[];
     }>(
       sid,
       'meta',
@@ -1324,6 +1368,9 @@ function AppStoreCore({
           }
           if (typeof data.whitewashVersion === 'number') {
             setWhitewashVersion(data.whitewashVersion);
+          }
+          if (Array.isArray(data.eventArchives)) {
+            setEventArchives(data.eventArchives.slice(0, 30));
           }
         }
         setScopedReadyTick((t) => t + 1);
@@ -1506,6 +1553,7 @@ function AppStoreCore({
       pinConfig,
       whitewashCutoffIso,
       whitewashVersion,
+      eventArchives,
     };
     const serialized = JSON.stringify(payload);
     if (serialized === scopedMetaHashRef.current) return;
@@ -1536,6 +1584,7 @@ function AppStoreCore({
     pinConfig,
     whitewashCutoffIso,
     whitewashVersion,
+    eventArchives,
     scopedReadyTick,
   ]);
 
@@ -2189,14 +2238,10 @@ function AppStoreCore({
     firebaseUser &&
       userProfile &&
       userProfile.isActive &&
-      (!activePreviewRole || activePreviewRole === 'SUPER_ADMIN') &&
-      (userProfile.role === 'SUPER_ADMIN' ||
-        userProfile.role === 'SUPERVISOR_EVENT' ||
-        userProfile.role === 'ADMIN_GUDANG_TOKO' ||
-        (userProfile.role === 'STAFF_GUDANG_EVENT' && !isScopedEventRole))
+      userProfile.role === 'SUPERVISOR_EVENT'
   );
 
-  // Subscribe pending join requests & team users strictly for this store's Authorized menu
+  // Subscribe pending join requests & team users strictly locked to this store's storeId
   useEffect(() => {
     if (!canAccessStoreAuthorized || !activeStore.id) {
       setStoreJoinRequests([]);
@@ -2208,18 +2253,25 @@ function AppStoreCore({
       setStoreJoinRequests,
       () => {}
     );
-    const unsubTeam = subscribeTeamUsersForStore(setStoreTeamUsers, () => {});
+    const lockedStoreId = userProfile?.storeId;
+    if (!lockedStoreId || lockedStoreId !== activeStore.id) {
+      setStoreTeamUsers([]);
+      return () => {
+        unsubReqs();
+      };
+    }
+    const unsubTeam = subscribeTeamUsersForStore(lockedStoreId, setStoreTeamUsers, () => {});
     return () => {
       unsubReqs();
       unsubTeam();
     };
-  }, [canAccessStoreAuthorized, activeStore.id]);
+  }, [canAccessStoreAuthorized, activeStore.id, userProfile?.storeId]);
 
   const isTabAllowedByRole = useCallback(
     (key: TabKey): boolean => {
       // Tampilan (Tema/Lobby/Login) is strictly centralized in Panel Developer
       if (key === 'appearance') return false;
-      // Store-level Authorized menu is available to Developer, Admin PIC Event, PIC Storage Toko, and unscoped PIC Event
+      // Store-level Authorized menu is strictly restricted to Admin PIC Event
       if (key === 'role-mode') return canAccessStoreAuthorized;
       if (isPendingRole) return false;
       if (
@@ -5782,7 +5834,7 @@ function AppStoreCore({
       meta:
         storeJoinRequests.filter((r) => r.status === 'PENDING').length > 0
           ? String(storeJoinRequests.filter((r) => r.status === 'PENDING').length)
-          : pendingUsersBadge,
+          : undefined,
     },
   };
 
@@ -6674,6 +6726,14 @@ function AppStoreCore({
                   </button>
                 </div>
               )}
+            <React.Suspense
+              fallback={
+                <div className="min-h-[260px] flex flex-col items-center justify-center gap-2.5 text-slate-500">
+                  <div className="w-5 h-5 border-2 border-slate-300 border-t-slate-900 rounded-full animate-spin" />
+                  <p className="text-xs">Memuat panel...</p>
+                </div>
+              }
+            >
             {activeTab === 'sheet' && isTabAllowedByRole('sheet') && (
               <StockCardTable
                 items={items}
@@ -6824,10 +6884,11 @@ function AppStoreCore({
               <StoreAuthorizedPanel
                 activeStore={activeStore}
                 currentUser={userProfile}
-                allUsers={storeTeamUsers.length > 0 ? storeTeamUsers : cloudUsers}
+                allUsers={storeTeamUsers}
                 joinRequests={storeJoinRequests}
                 allBooths={allMergedBooths}
                 roleLabels={roleLabels}
+                storeDocExists={storeDocExists}
               />
             )}
 
@@ -7014,9 +7075,44 @@ function AppStoreCore({
                 boothReceipts={boothReceipts}
                 eventBoothTransfers={unifiedEventBoothTransfers}
                 booths={unifiedBooths}
+                archivedEvents={eventArchives}
+                onDeleteArchivedEvent={(id) =>
+                  setEventArchives((prev) => prev.filter((ev) => ev.id !== id))
+                }
                 onExecuteWhitewash={async (opts: EventWhitewashOptions) => {
                   const nowIso = new Date().toISOString();
                   const nextVersion = Date.now();
+                  if (opts.archiveEventSummary) {
+                    const archiveEntry: EventArchiveEntry = {
+                      id: `arch-${nextVersion}`,
+                      eventName: dateConfig.eventName || activeStore.name || 'Event',
+                      periodLabel:
+                        (dateConfig.fisikDates || []).length > 0
+                          ? `${(dateConfig.fisikDates || [])[0]} — ${
+                              (dateConfig.fisikDates || [])[(dateConfig.fisikDates || []).length - 1]
+                            }`
+                          : '',
+                      archivedAt: nowIso,
+                      totalSkus: items.length,
+                      totalSalesRecords: salesRecords.length,
+                      totalSalesQty: salesRecords.reduce((s, r) => s + (Number(r.qty) || 0), 0),
+                      totalSalesAmount: salesRecords.reduce(
+                        (s, r) => s + (Number(r.totalAmount) || 0),
+                        0
+                      ),
+                      totalOutbounds: outbounds.length,
+                      totalOutboundQty: outbounds.reduce((s, o) => s + (Number(o.qty) || 0), 0),
+                      totalShipments: shipments.length,
+                      totalBooths: unifiedBooths.length,
+                      totalOpnames:
+                        dailyOpnames.length +
+                        finalOpnames.length +
+                        eventDailyOpnames.length +
+                        boothDailyOpnames.length,
+                      totalBoothReceipts: boothReceipts.length,
+                    };
+                    setEventArchives((prev) => [archiveEntry, ...prev].slice(0, 30));
+                  }
                   const touchesStock =
                     opts.deleteAllSkus || opts.resetItemMovements || opts.zeroDcAwal;
                   const opsTypesToPurge: OpsRecordType[] = [];
@@ -7157,14 +7253,16 @@ function AppStoreCore({
                     } else if (canCentralWipe) {
                       cloudNote = ` (Data stok & transaksi cloud dibersihkan: ${
                         noteParts.length > 0 ? noteParts.join(', ') : 'sudah bersih'
-                      }. Login sebagai Admin Utama untuk ikut memutihkan resi/saldo/booth lintas perangkat.)`;
+                      }. Login sebagai Developer untuk ikut memutihkan resi/saldo/booth lintas perangkat.)`;
                     } else {
                       cloudNote =
-                        ' (Catatan: Login sebagai Admin Utama diperlukan agar pemutihan tersinkron otomatis ke perangkat lain)';
+                        ' (Catatan: Login sebagai Developer diperlukan agar pemutihan tersinkron otomatis ke perangkat lain)';
                     }
 
                     return {
-                      summary: `Pemutihan Event berhasil dijalankan.${cloudNote} Aplikasi siap digunakan untuk event baru!`,
+                      summary: `Pemutihan Event berhasil dijalankan.${
+                        opts.archiveEventSummary ? ' Ringkasan event tersimpan ke arsip riwayat.' : ''
+                      }${cloudNote} Aplikasi siap digunakan untuk event baru!`,
                     };
                   } finally {
                     isWhitewashingStockRef.current = false;
@@ -7190,6 +7288,7 @@ function AppStoreCore({
                 }}
               />
             )}
+            </React.Suspense>
           </main>
 
           {/* Mobile One-Thumb Quick Navigation Bar */}
@@ -7665,8 +7764,14 @@ export default function App() {
           1
         );
       }
+
+      try {
+        await syncStoreMembersStoreId(saved, cloudUsersForHub, mergedAdminStores);
+      } catch {
+        // Non-blocking sync; Developer can also trigger manually via Sinkronkan Toko Staf
+      }
     },
-    [userProfile]
+    [userProfile, cloudUsersForHub, mergedAdminStores]
   );
 
   const handleDeleteStore = useCallback(async (store: StoreWorkspace) => {
@@ -7696,6 +7801,10 @@ export default function App() {
   const handleRejectJoinRequest = useCallback(async (reqId: string) => {
     await rejectStoreJoinRequest(reqId);
   }, []);
+
+  const handleSyncStaffStores = useCallback(async (): Promise<number> => {
+    return syncUsersStoreIdsForStores(mergedAdminStores, cloudUsersForHub);
+  }, [mergedAdminStores, cloudUsersForHub]);
 
   if (!authReady) {
     return (
@@ -7753,6 +7862,14 @@ export default function App() {
 
   if (isAdminAccount && (adminHubOpen || !resolvedActiveStore)) {
     return (
+      <React.Suspense
+        fallback={
+          <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col items-center justify-center gap-3 px-4">
+            <div className="w-5 h-5 border-2 border-slate-300 border-t-slate-900 rounded-full animate-spin" />
+            <p className="text-xs text-slate-500">Memuat panel Developer...</p>
+          </div>
+        }
+      >
       <AdminStoresHub
         stores={stores}
         joinRequests={joinRequests}
@@ -7764,6 +7881,7 @@ export default function App() {
         onDeleteStore={handleDeleteStore}
         onApproveJoinRequest={handleApproveJoinRequest}
         onRejectJoinRequest={handleRejectJoinRequest}
+        onSyncStaffStores={handleSyncStaffStores}
         onSignOut={() => void handleGoogleSignOut()}
         authReady={authReady}
         signingIn={signingIn}
@@ -7792,6 +7910,7 @@ export default function App() {
         loginConfig={loginConfig}
         onChangeLoginConfig={setLoginConfig}
       />
+      </React.Suspense>
     );
   }
 

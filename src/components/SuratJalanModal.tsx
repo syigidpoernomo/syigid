@@ -9,8 +9,17 @@ import {
   SlidersHorizontal,
   QrCode,
   PackageCheck,
+  PenLine,
 } from 'lucide-react';
-import type { CourierShipment, OutboundRecord } from '../types/stock';
+import type {
+  BoothReceiptRecord,
+  CourierShipment,
+  HandoverSignatures,
+  OutboundRecord,
+} from '../types/stock';
+import { SignaturePadModal } from './SignaturePadModal';
+
+export type HandoverDocKind = 'SURAT_JALAN' | 'BERITA_ACARA';
 
 export interface SuratJalanLine {
   id: string;
@@ -19,12 +28,14 @@ export interface SuratJalanLine {
   barcode: string;
   namaBarang: string;
   qty: number;
+  receivedQty?: number;
   note?: string;
 }
 
 export interface SuratJalanDocumentData {
   documentNo: string;
-  sourceType: 'OUTBOUND' | 'SHIPMENT';
+  docKind?: HandoverDocKind;
+  sourceType: 'OUTBOUND' | 'SHIPMENT' | 'BOOTH_RECEIPT';
   issuedAt: string;
   dateLabel?: string;
   eventName?: string;
@@ -42,6 +53,7 @@ export interface SuratJalanDocumentData {
   podPhotoCaption?: string;
   podPhotoTakenAt?: string;
   podPhotoTakenBy?: string;
+  signatures?: HandoverSignatures;
 }
 
 function escapeHtml(raw: string): string {
@@ -218,16 +230,112 @@ export function buildSuratJalanFromShipment(
     podPhotoCaption: shipment.podPhotoCaption,
     podPhotoTakenAt: shipment.podPhotoTakenAt,
     podPhotoTakenBy: shipment.podPhotoTakenBy,
+    signatures: shipment.signatures,
   };
+}
+
+export function buildBeritaAcaraFromBoothReceipt(
+  receipt: BoothReceiptRecord,
+  options: {
+    eventName?: string;
+    linkedShipment?: CourierShipment | null;
+    boothName?: string;
+  } = {}
+): SuratJalanDocumentData {
+  const shipment = options.linkedShipment || null;
+  const boothLabel = options.boothName || receipt.boothName || 'Booth';
+  const cleanRef = (receipt.referenceNo || receipt.id).trim();
+  return {
+    documentNo: cleanRef.replace(/^(OUT|TRP)-/i, 'BA-'),
+    docKind: 'BERITA_ACARA',
+    sourceType: 'BOOTH_RECEIPT',
+    issuedAt: receipt.receivedAt || receipt.receivedDate,
+    dateLabel: receipt.receivedDate,
+    eventName: options.eventName?.trim() || undefined,
+    senderName: receipt.sourceName || 'Storage Asal',
+    recipientName: receipt.receivedByName || `PIC ${boothLabel}`,
+    recipientAddress: boothLabel,
+    resi: shipment?.resi,
+    courierName: shipment?.courierName,
+    vehicleLabel:
+      shipment?.vehicleLabel && shipment.vehicleLabel !== '-' ? shipment.vehicleLabel : undefined,
+    distanceKm: shipment ? getShipmentDistanceKm(shipment) : undefined,
+    notes: receipt.notes || undefined,
+    lines: receipt.items.map((l, idx) => ({
+      id: `${l.itemId || 'item'}-${idx}`,
+      referenceNo: receipt.referenceNo,
+      plu: l.plu || '-',
+      barcode: l.barcode || '-',
+      namaBarang: l.namaBarang,
+      qty: l.qtySent > 0 ? l.qtySent : l.qtyReceived,
+      receivedQty: l.qtyReceived,
+      note: l.note || '',
+    })),
+    podPhotoDataUrl: shipment?.podPhotoDataUrl,
+    podPhotoCaption: shipment?.podPhotoCaption,
+    podPhotoTakenAt: shipment?.podPhotoTakenAt,
+    podPhotoTakenBy: shipment?.podPhotoTakenBy,
+    signatures: receipt.signatures || shipment?.signatures,
+  };
+}
+
+type HandoverSignatureRole = 'sender' | 'courier' | 'recipient';
+
+function getSignatureStorageKey(data: SuratJalanDocumentData): string {
+  const ref = (data.resi || data.documentNo || '').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '_');
+  return `kartustok_handover_sig_v1_${data.sourceType}_${ref}`;
+}
+
+function loadStoredSignatures(data: SuratJalanDocumentData): HandoverSignatures {
+  const fromDoc = data.signatures || {};
+  try {
+    const raw = window.localStorage.getItem(getSignatureStorageKey(data));
+    if (!raw) return fromDoc;
+    const parsed = JSON.parse(raw) as HandoverSignatures;
+    return {
+      sender: parsed.sender || fromDoc.sender,
+      courier: parsed.courier || fromDoc.courier,
+      recipient: parsed.recipient || fromDoc.recipient,
+    };
+  } catch {
+    return fromDoc;
+  }
+}
+
+function persistStoredSignatures(data: SuratJalanDocumentData, next: HandoverSignatures): void {
+  try {
+    window.localStorage.setItem(getSignatureStorageKey(data), JSON.stringify(next));
+  } catch {
+    // Ignore quota errors on restricted storage
+  }
+}
+
+function formatSignedStamp(iso?: string): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleString('id-ID', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
 }
 
 interface SuratJalanModalProps {
   data: SuratJalanDocumentData | null;
   onClose: () => void;
+  onSaveSignatures?: (next: HandoverSignatures) => void;
 }
 
-export const SuratJalanModal: React.FC<SuratJalanModalProps> = ({ data, onClose }) => {
+export const SuratJalanModal: React.FC<SuratJalanModalProps> = ({
+  data,
+  onClose,
+  onSaveSignatures,
+}) => {
   const [showEditFields, setShowEditFields] = useState(false);
+  const [docKind, setDocKind] = useState<HandoverDocKind>('SURAT_JALAN');
   const [docNo, setDocNo] = useState('');
   const [senderName, setSenderName] = useState('');
   const [senderAddress, setSenderAddress] = useState('');
@@ -247,6 +355,12 @@ export const SuratJalanModal: React.FC<SuratJalanModalProps> = ({ data, onClose 
   >('a4-portrait');
   const [compactPrint, setCompactPrint] = useState<boolean>(true);
   const [showLegacySplit, setShowLegacySplit] = useState<boolean>(false);
+  const [signatures, setSignatures] = useState<HandoverSignatures>({});
+  const [activeSignSlot, setActiveSignSlot] = useState<HandoverSignatureRole | null>(null);
+
+  const isBeritaAcara = docKind === 'BERITA_ACARA';
+  const headingTitle = isBeritaAcara ? 'BERITA ACARA SERAH TERIMA' : 'SURAT JALAN';
+  const shortDocLabel = isBeritaAcara ? 'Berita Acara' : 'Surat Jalan';
 
   useEffect(() => {
     if (!data) {
@@ -255,8 +369,11 @@ export const SuratJalanModal: React.FC<SuratJalanModalProps> = ({ data, onClose 
       setCopied(false);
       setActiveRefFilter('ALL');
       setDocNoOverrides({});
+      setSignatures({});
+      setActiveSignSlot(null);
       return;
     }
+    setDocKind(data.docKind || 'SURAT_JALAN');
     setDocNo(data.documentNo);
     setSenderName(data.senderName);
     setSenderAddress(data.senderAddress || '');
@@ -270,6 +387,8 @@ export const SuratJalanModal: React.FC<SuratJalanModalProps> = ({ data, onClose 
     setActiveRefFilter('ALL');
     setDocNoOverrides({});
     setShowLegacySplit(false);
+    setSignatures(loadStoredSignatures(data));
+    setActiveSignSlot(null);
   }, [data]);
 
   const docGroups = useMemo(() => {
@@ -468,7 +587,11 @@ export const SuratJalanModal: React.FC<SuratJalanModalProps> = ({ data, onClose 
                   }
                 </td>
                 <td class="c-right mono strong">${line.qty} pcs</td>
-                <td class="c-center"><span class="write-line"></span></td>
+                <td class="c-center mono">${
+                  line.receivedQty !== undefined
+                    ? `<strong>${line.receivedQty} pcs</strong>`
+                    : '<span class="write-line"></span>'
+                }</td>
                 <td class="check-cell">
                   <span class="chk"><span class="box"></span> Sesuai</span>
                   <span class="chk"><span class="box"></span> Krg/Rsk</span>
@@ -542,7 +665,7 @@ export const SuratJalanModal: React.FC<SuratJalanModalProps> = ({ data, onClose 
 
       return `<section class="receipt page-break">
         <div class="center">
-          <div class="brand">SURAT JALAN</div>
+          <div class="brand">${escapeHtml(headingTitle)}</div>
           ${data.eventName ? `<div class="sub">${escapeHtml(data.eventName)}</div>` : ''}
           <div class="doc-no">${escapeHtml(sec.docNoLabel)}</div>
           <div class="sub">${escapeHtml(displayDate)}${displayTime ? ` ${escapeHtml(displayTime)}` : ''}</div>
@@ -569,8 +692,24 @@ export const SuratJalanModal: React.FC<SuratJalanModalProps> = ({ data, onClose 
             : ''
         }
         <div class="sig">
-          <div>Pengirim<br /><br />(...............)</div>
-          <div>Penerima<br /><br />(...............)</div>
+          <div>
+            Pengirim<br />
+            ${
+              signatures.sender?.dataUrl
+                ? `<img src="${signatures.sender.dataUrl}" alt="TTD Pengirim" style="max-height:28px;max-width:95%;object-fit:contain;margin:2px auto;display:block;" />`
+                : '<br /><br />'
+            }
+            (${escapeHtml(signatures.sender?.signerName || '...............')})
+          </div>
+          <div>
+            Penerima<br />
+            ${
+              signatures.recipient?.dataUrl
+                ? `<img src="${signatures.recipient.dataUrl}" alt="TTD Penerima" style="max-height:28px;max-width:95%;object-fit:contain;margin:2px auto;display:block;" />`
+                : '<br /><br />'
+            }
+            (${escapeHtml(signatures.recipient?.signerName || '...............')})
+          </div>
         </div>
         <div class="center muted stamp">Cek fisik sebelum tanda tangan</div>
       </section>`;
@@ -656,8 +795,10 @@ export const SuratJalanModal: React.FC<SuratJalanModalProps> = ({ data, onClose 
         renderedPages.push(`<section class="sheet page-break">
           <div class="header${compactPrint ? ' compact' : ''}">
             <div>
-              <h1 class="title">SURAT JALAN</h1>
-              <div class="subtitle">Serah Terima &amp; Cek Fisik${
+              <h1 class="title">${escapeHtml(headingTitle)}</h1>
+              <div class="subtitle">${
+                isBeritaAcara ? 'Bukti Resmi Serah Terima Barang' : 'Serah Terima &amp; Cek Fisik'
+              }${
                 sec.refLabel ? ` · Ref: ${escapeHtml(sec.refLabel)}` : ''
               }${data.eventName ? ` · ${escapeHtml(data.eventName)}` : ''}</div>
             </div>
@@ -731,21 +872,60 @@ export const SuratJalanModal: React.FC<SuratJalanModalProps> = ({ data, onClose 
                         <div>Hitung dan periksa kondisi seluruh barang bersama pengantar sebelum tanda tangan.</div>
                       </div>`
                 }
+                ${
+                  data.podPhotoDataUrl
+                    ? `<div style="margin:6px 0;padding:6px;border:1px solid #cbd5e1;border-radius:4px;display:flex;align-items:center;gap:10px;page-break-inside:avoid;">
+                        <img src="${escapeHtml(data.podPhotoDataUrl)}" alt="Bukti Serah Terima" style="width:92px;height:68px;object-fit:cover;border-radius:3px;border:1px solid #cbd5e1;" />
+                        <div style="font-size:8.5px;color:#334155;">
+                          <div style="font-weight:700;color:#0f172a;">Foto Bukti Serah Terima (POD)</div>
+                          ${data.podPhotoCaption ? `<div>${escapeHtml(data.podPhotoCaption)}</div>` : ''}
+                          ${data.podPhotoTakenBy ? `<div>Oleh: ${escapeHtml(data.podPhotoTakenBy)}</div>` : ''}
+                        </div>
+                      </div>`
+                    : ''
+                }
                 <div class="sig-grid${compactPrint ? ' compact' : ''}">
                   <div class="sig-col">
                     <div class="sig-role">Pengirim</div>
-                    <div class="sig-space"></div>
-                    <div class="sig-name">( ${escapeHtml(effectiveSender)} )</div>
+                    <div class="sig-space">${
+                      signatures.sender?.dataUrl
+                        ? `<img src="${signatures.sender.dataUrl}" alt="TTD Pengirim" style="max-height:${compactPrint ? '28px' : '44px'};max-width:100%;object-fit:contain;margin:0 auto;display:block;" />`
+                        : ''
+                    }</div>
+                    <div class="sig-name">( ${escapeHtml(signatures.sender?.signerName || effectiveSender)} )</div>
+                    ${
+                      signatures.sender?.signedAt
+                        ? `<div style="font-size:7.5px;color:#475569;margin-top:2px;">TTD digital · ${escapeHtml(formatSignedStamp(signatures.sender.signedAt))}</div>`
+                        : ''
+                    }
                   </div>
                   <div class="sig-col">
-                    <div class="sig-role">Transporter</div>
-                    <div class="sig-space"></div>
-                    <div class="sig-name">( ${escapeHtml(courierName.trim() || '................')} )</div>
+                    <div class="sig-role">Kurir / Transporter</div>
+                    <div class="sig-space">${
+                      signatures.courier?.dataUrl
+                        ? `<img src="${signatures.courier.dataUrl}" alt="TTD Kurir" style="max-height:${compactPrint ? '28px' : '44px'};max-width:100%;object-fit:contain;margin:0 auto;display:block;" />`
+                        : ''
+                    }</div>
+                    <div class="sig-name">( ${escapeHtml(signatures.courier?.signerName || courierName.trim() || '................')} )</div>
+                    ${
+                      signatures.courier?.signedAt
+                        ? `<div style="font-size:7.5px;color:#475569;margin-top:2px;">TTD digital · ${escapeHtml(formatSignedStamp(signatures.courier.signedAt))}</div>`
+                        : ''
+                    }
                   </div>
                   <div class="sig-col">
-                    <div class="sig-role">Penerima</div>
-                    <div class="sig-space"></div>
-                    <div class="sig-name">( ${escapeHtml(effectiveRecipient)} )</div>
+                    <div class="sig-role">Penerima / PIC Booth</div>
+                    <div class="sig-space">${
+                      signatures.recipient?.dataUrl
+                        ? `<img src="${signatures.recipient.dataUrl}" alt="TTD Penerima" style="max-height:${compactPrint ? '28px' : '44px'};max-width:100%;object-fit:contain;margin:0 auto;display:block;" />`
+                        : ''
+                    }</div>
+                    <div class="sig-name">( ${escapeHtml(signatures.recipient?.signerName || effectiveRecipient)} )</div>
+                    ${
+                      signatures.recipient?.signedAt
+                        ? `<div style="font-size:7.5px;color:#475569;margin-top:2px;">TTD digital · ${escapeHtml(formatSignedStamp(signatures.recipient.signedAt))}</div>`
+                        : ''
+                    }
                   </div>
                 </div>`
               : `<div style="font-size:8.5px;color:#64748b;text-align:right;">Bersambung ke halaman ${pIdx + 2} / ${pages.length} →</div>`
@@ -850,8 +1030,8 @@ export const SuratJalanModal: React.FC<SuratJalanModalProps> = ({ data, onClose 
       },
     ];
     const html = isThermalLayout
-      ? buildThermalDocumentHtml(`Surat Jalan ${effectiveDocNo}`, sections)
-      : buildPrintDocumentHtml(`Surat Jalan ${effectiveDocNo}`, sections);
+      ? buildThermalDocumentHtml(`${shortDocLabel} ${effectiveDocNo}`, sections)
+      : buildPrintDocumentHtml(`${shortDocLabel} ${effectiveDocNo}`, sections);
     printHtmlDocument(html);
   };
 
@@ -874,15 +1054,40 @@ export const SuratJalanModal: React.FC<SuratJalanModalProps> = ({ data, onClose 
                 id="surat-jalan-modal-title"
                 className="text-sm font-semibold text-slate-900 truncate"
               >
-                Dokumen Surat Jalan · <span className="font-mono">{effectiveDocNo}</span>
+                {shortDocLabel} · <span className="font-mono">{effectiveDocNo}</span>
               </h2>
               <p className="text-[11px] text-slate-500">
-                Siap cetak A4 / simpan PDF dilengkapi kolom cek fisik penerima
+                Bisa ditandatangani langsung di layar HP tanpa cetak kertas, atau simpan PDF / cetak A4
               </p>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 border border-slate-200 text-[11px] font-semibold">
+              <button
+                type="button"
+                onClick={() => setDocKind('SURAT_JALAN')}
+                className={`px-2.5 py-1 rounded-md transition-colors ${
+                  docKind === 'SURAT_JALAN'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Surat Jalan
+              </button>
+              <button
+                type="button"
+                onClick={() => setDocKind('BERITA_ACARA')}
+                className={`px-2.5 py-1 rounded-md transition-colors ${
+                  docKind === 'BERITA_ACARA'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Berita Acara
+              </button>
+            </div>
+
             <button
               type="button"
               onClick={() => setShowEditFields((v) => !v)}
@@ -1236,10 +1441,12 @@ export const SuratJalanModal: React.FC<SuratJalanModalProps> = ({ data, onClose 
             <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 border-b-2 border-slate-900 pb-4">
               <div>
                 <h3 className="text-xl sm:text-2xl font-extrabold tracking-wide text-slate-900">
-                  SURAT JALAN
+                  {headingTitle}
                 </h3>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Dokumen Serah Terima &amp; Pemeriksaan Fisik Barang
+                  {isBeritaAcara
+                    ? 'Bukti Resmi Serah Terima & Pemeriksaan Fisik Barang'
+                    : 'Dokumen Serah Terima & Pemeriksaan Fisik Barang'}
                 </p>
                 {data.eventName && (
                   <div className="inline-block mt-2 px-2.5 py-0.5 text-[11px] font-semibold text-blue-900 bg-blue-50 border border-blue-200 rounded">
@@ -1378,8 +1585,12 @@ export const SuratJalanModal: React.FC<SuratJalanModalProps> = ({ data, onClose 
                           <td className="border border-slate-300 py-2 px-2.5 text-right font-mono tabular-nums font-bold text-slate-900 whitespace-nowrap">
                             {line.qty} pcs
                           </td>
-                          <td className="border border-slate-300 py-2 px-2.5 text-center">
-                            <span className="inline-block w-11 border-b border-slate-400 h-4" />
+                          <td className="border border-slate-300 py-2 px-2.5 text-center font-mono">
+                            {line.receivedQty !== undefined ? (
+                              <strong className="text-emerald-800">{line.receivedQty} pcs</strong>
+                            ) : (
+                              <span className="inline-block w-11 border-b border-slate-400 h-4" />
+                            )}
                           </td>
                           <td className="border border-slate-300 py-2 px-2.5 whitespace-nowrap text-[11px] text-slate-700">
                             <span className="inline-flex items-center gap-1 mr-2.5">
@@ -1451,42 +1662,108 @@ export const SuratJalanModal: React.FC<SuratJalanModalProps> = ({ data, onClose 
               </div>
             </div>
 
-            {/* 3-Column Formal Signatures */}
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5 pt-1 text-center text-xs">
-              <div className="border border-slate-200 rounded-lg p-3">
-                <div className="font-semibold text-slate-900">Disiapkan / Pengirim</div>
-                <div className="text-[10px] text-slate-500">Admin Gudang / Event</div>
-                <div className="h-14" />
-                <div className="border-t border-slate-400 pt-1.5 font-medium text-slate-800 truncate">
-                  ( {effectiveSender} )
-                </div>
-                <div className="text-[10px] text-slate-500 mt-0.5">Tgl: {displayDate}</div>
-              </div>
+            {/* 3-Column Formal Signatures (Interactive Digital Signing) */}
+            {(() => {
+              const signedCount = [
+                signatures.sender?.dataUrl,
+                signatures.courier?.dataUrl,
+                signatures.recipient?.dataUrl,
+              ].filter(Boolean).length;
+              const slots: Array<{
+                role: HandoverSignatureRole;
+                title: string;
+                subtitle: string;
+                fallbackName: string;
+                emptyDate: string;
+              }> = [
+                {
+                  role: 'sender',
+                  title: 'Disiapkan / Pengirim',
+                  subtitle: 'Admin Gudang / Event',
+                  fallbackName: effectiveSender,
+                  emptyDate: `Tgl: ${displayDate}`,
+                },
+                {
+                  role: 'courier',
+                  title: 'Pengantar / Transporter',
+                  subtitle: vehicleLabel.trim() || 'Kurir / Driver',
+                  fallbackName: courierName.trim() || '............................',
+                  emptyDate: 'Tgl: .... / .... / ........',
+                },
+                {
+                  role: 'recipient',
+                  title: 'Penerima Barang',
+                  subtitle: 'Sudah dicek fisik & diterima',
+                  fallbackName: effectiveRecipient,
+                  emptyDate: 'Tgl & Jam: .... / .... / ........',
+                },
+              ];
 
-              <div className="border border-slate-200 rounded-lg p-3">
-                <div className="font-semibold text-slate-900">Pengantar / Transporter</div>
-                <div className="text-[10px] text-slate-500">
-                  {vehicleLabel.trim() || 'Kurir / Driver'}
-                </div>
-                <div className="h-14" />
-                <div className="border-t border-slate-400 pt-1.5 font-medium text-slate-800 truncate">
-                  ( {courierName.trim() || '............................'} )
-                </div>
-                <div className="text-[10px] text-slate-500 mt-0.5">Tgl: .... / .... / ........</div>
-              </div>
+              return (
+                <div className="space-y-2 pt-1">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                    <span className="font-semibold text-slate-800 inline-flex items-center gap-1.5">
+                      <PenLine className="w-3.5 h-3.5 text-slate-600" />
+                      Tanda Tangan Digital ({signedCount}/3 terisi)
+                    </span>
+                    <span className="text-slate-500">
+                      Ketuk kotak di bawah untuk tanda tangan langsung di layar HP
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5 text-center text-xs">
+                    {slots.map((slot) => {
+                      const saved = signatures[slot.role];
+                      const hasSig = Boolean(saved?.dataUrl);
+                      return (
+                        <div
+                          key={slot.role}
+                          className={`border rounded-lg p-3 flex flex-col justify-between transition-colors ${
+                            hasSig
+                              ? 'border-emerald-300 bg-emerald-50/30'
+                              : 'border-slate-200 bg-white'
+                          }`}
+                        >
+                          <div>
+                            <div className="font-semibold text-slate-900">{slot.title}</div>
+                            <div className="text-[10px] text-slate-500">{slot.subtitle}</div>
+                          </div>
 
-              <div className="border border-slate-200 rounded-lg p-3">
-                <div className="font-semibold text-slate-900">Penerima Barang</div>
-                <div className="text-[10px] text-slate-500">Sudah dicek fisik &amp; diterima</div>
-                <div className="h-14" />
-                <div className="border-t border-slate-400 pt-1.5 font-medium text-slate-800 truncate">
-                  ( {effectiveRecipient} )
+                          <button
+                            type="button"
+                            onClick={() => setActiveSignSlot(slot.role)}
+                            className="my-2 h-16 w-full rounded-md border border-dashed border-slate-300 hover:border-slate-500 bg-white flex items-center justify-center px-2 transition-colors"
+                          >
+                            {hasSig ? (
+                              <img
+                                src={saved?.dataUrl}
+                                alt={`Tanda tangan ${slot.title}`}
+                                className="max-h-14 max-w-full object-contain"
+                              />
+                            ) : (
+                              <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500">
+                                <PenLine className="w-3.5 h-3.5" />
+                                Ketuk untuk TTD
+                              </span>
+                            )}
+                          </button>
+
+                          <div>
+                            <div className="border-t border-slate-400 pt-1.5 font-medium text-slate-800 truncate">
+                              ( {saved?.signerName || slot.fallbackName} )
+                            </div>
+                            <div className="text-[10px] text-slate-500 mt-0.5 truncate">
+                              {hasSig && saved?.signedAt
+                                ? `TTD · ${formatSignedStamp(saved.signedAt)}`
+                                : slot.emptyDate}
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
-                <div className="text-[10px] text-slate-500 mt-0.5">
-                  Tgl &amp; Jam: .... / .... / ........
-                </div>
-              </div>
-            </div>
+              );
+            })()}
 
             {data.podPhotoDataUrl && (
               <div className="border border-slate-200 rounded-lg p-3 bg-slate-50 flex flex-col sm:flex-row items-start sm:items-center gap-3">
@@ -1512,6 +1789,57 @@ export const SuratJalanModal: React.FC<SuratJalanModalProps> = ({ data, onClose 
           </div>
         </div>
       </div>
+
+      {activeSignSlot && (() => {
+        const meta: Record<
+          HandoverSignatureRole,
+          { title: string; label: string; defaultName: string }
+        > = {
+          sender: {
+            title: 'Tanda Tangan Pengirim',
+            label: 'Pengirim',
+            defaultName: effectiveSender,
+          },
+          courier: {
+            title: 'Tanda Tangan Kurir / Transporter',
+            label: 'Kurir / Transporter',
+            defaultName: courierName.trim(),
+          },
+          recipient: {
+            title: 'Tanda Tangan Penerima / PIC Booth',
+            label: 'Penerima / PIC Booth',
+            defaultName: effectiveRecipient,
+          },
+        };
+        const current = meta[activeSignSlot];
+        const existing = signatures[activeSignSlot];
+        return (
+          <SignaturePadModal
+            open={true}
+            title={current.title}
+            signerLabel={current.label}
+            initialSignerName={existing?.signerName || current.defaultName}
+            initialDataUrl={existing?.dataUrl || ''}
+            onClose={() => setActiveSignSlot(null)}
+            onSave={({ dataUrl, signerName: savedName }) => {
+              const next: HandoverSignatures = { ...signatures };
+              if (dataUrl) {
+                next[activeSignSlot] = {
+                  dataUrl,
+                  signerName: savedName || current.defaultName || undefined,
+                  signedAt: new Date().toISOString(),
+                };
+              } else {
+                delete next[activeSignSlot];
+              }
+              setSignatures(next);
+              persistStoredSignatures(data, next);
+              onSaveSignatures?.(next);
+              setActiveSignSlot(null);
+            }}
+          />
+        );
+      })()}
     </div>
   );
 };

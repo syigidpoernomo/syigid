@@ -34,6 +34,7 @@ export interface UserProfile {
   displayName: string;
   role: UserRole;
   assignedBoothIds: string[];
+  storeId?: string;
   isActive: boolean;
   orgScope: 'kartustok-internal';
   createdAt?: string;

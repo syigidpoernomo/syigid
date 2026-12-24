@@ -926,13 +926,19 @@ const TransporterWorkspace: React.FC<TransporterPanelProps & { hasMapsKey: boole
   };
 
   const openSuratJalanForShipment = useCallback(
-    (shipment: CourierShipment) => {
-      setSuratJalanDoc(
-        buildSuratJalanFromShipment(shipment, {
-          eventName,
-          outbounds,
-        })
-      );
+    (shipment: CourierShipment, kind: 'SURAT_JALAN' | 'BERITA_ACARA' = 'SURAT_JALAN') => {
+      const built = buildSuratJalanFromShipment(shipment, {
+        eventName,
+        outbounds,
+      });
+      setSuratJalanDoc({
+        ...built,
+        docKind: kind,
+        documentNo:
+          kind === 'BERITA_ACARA'
+            ? built.documentNo.replace(/^SJ-/i, 'BA-')
+            : built.documentNo,
+      });
     },
     [eventName, outbounds]
   );
@@ -3173,13 +3179,23 @@ const TransporterWorkspace: React.FC<TransporterPanelProps & { hasMapsKey: boole
                             </button>
                             <button
                               type="button"
-                              onClick={() => openSuratJalanForShipment(s)}
+                              onClick={() => openSuratJalanForShipment(s, 'SURAT_JALAN')}
                               title={`Buka & cetak Surat Jalan ${s.resi}`}
                               aria-label={`Surat Jalan ${s.resi}`}
                               className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-slate-700 bg-white border border-slate-200 rounded hover:bg-slate-100 hover:text-slate-900 transition-colors"
                             >
                               <FileText className="w-3 h-3" />
                               SJ
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => openSuratJalanForShipment(s, 'BERITA_ACARA')}
+                              title={`Buka Berita Acara ${s.resi} untuk tanda tangan digital di layar HP atau cetak PDF`}
+                              aria-label={`Berita Acara ${s.resi}`}
+                              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-indigo-800 bg-indigo-50 border border-indigo-200 rounded hover:bg-indigo-100 hover:text-indigo-900 transition-colors"
+                            >
+                              <FileText className="w-3 h-3" />
+                              BA
                             </button>
                             <button
                               type="button"

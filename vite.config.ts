@@ -19,8 +19,8 @@ export default defineConfig(() => {
           if (error) {
             return;
           }
-          const distDir = path.resolve(__dirname, 'dist');
-          const srcAssets = path.resolve(__dirname, 'src/assets');
+          const distDir = path.resolve(import.meta.dirname, 'dist');
+          const srcAssets = path.resolve(import.meta.dirname, 'src/assets');
           const distAssets = path.resolve(distDir, 'src/assets');
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
@@ -28,9 +28,26 @@ export default defineConfig(() => {
         },
       },
     ],
+    build: {
+      chunkSizeWarningLimit: 900,
+      rolldownOptions: {
+        output: {
+          codeSplitting: {
+            groups: [
+              { name: 'vendor-firebase', test: /node_modules[\\/]firebase/, priority: 30 },
+              { name: 'vendor-xlsx', test: /node_modules[\\/]xlsx/, priority: 25 },
+              { name: 'vendor-pdf', test: /node_modules[\\/](jspdf|html2canvas|dompurify)/, priority: 25 },
+              { name: 'vendor-maps', test: /node_modules[\\/](leaflet|@vis\.gl[\\/]react-google-maps)/, priority: 25 },
+              { name: 'vendor-qr', test: /node_modules[\\/](html5-qrcode|qrcode)/, priority: 25 },
+              { name: 'vendor-react', test: /node_modules[\\/](react|react-dom|lucide-react)/, priority: 20 },
+            ],
+          },
+        },
+      },
+    },
     resolve: {
       alias: {
-        '@': path.resolve(__dirname, '.'),
+        '@': path.resolve(import.meta.dirname, '.'),
       },
     },
     server: {

@@ -38,6 +38,13 @@
           "type": "array",
           "description": "List of booth location IDs assigned to STAFF_BOOTH (max 20)."
         },
+        "storeId": {
+          "type": "string",
+          "description": "Optional locked store workspace ID for database-level staff isolation.",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
         "isActive": {
           "type": "boolean"
         },

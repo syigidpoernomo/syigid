@@ -18,6 +18,7 @@ import {
   Lock,
   PackageCheck,
   Plus,
+  Printer,
   RotateCcw,
   ScanBarcode,
   Search,
@@ -56,6 +57,11 @@ import type { CatalogSkuOption } from './StorageEventReceiptModal';
 import { computeBoothStockRows, type BoothSkuRow } from '../utils/boothStock';
 import { InputReviewModal, type ReviewPayload } from './InputReviewModal';
 import { exportBoothRecapExcel, type RecapRange } from '../utils/opsExport';
+import {
+  SuratJalanModal,
+  buildBeritaAcaraFromBoothReceipt,
+  type SuratJalanDocumentData,
+} from './SuratJalanModal';
 
 interface StorageBoothPanelProps {
   items: StockItem[];
@@ -225,6 +231,7 @@ export const StorageBoothPanel: React.FC<StorageBoothPanelProps> = ({
   const [showManageBooths, setShowManageBooths] = useState(false);
   const [bannerMsg, setBannerMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [busyBoothAction, setBusyBoothAction] = useState(false);
+  const [baDoc, setBaDoc] = useState<SuratJalanDocumentData | null>(null);
 
   // Booth CRUD form state
   const [newBoothName, setNewBoothName] = useState('');
@@ -1612,8 +1619,8 @@ export const StorageBoothPanel: React.FC<StorageBoothPanelProps> = ({
         </h2>
         <p className="text-xs text-slate-600 leading-relaxed">
           Mode PIC Booth (Per Brand) membatasi akses hanya ke Booth atau Brand yang telah
-          ditugaskan. Hubungi Admin atau Supervisor Event untuk menugaskan Booth Anda di menu{' '}
-          <strong>Role Mode → PIC per Booth / Brand</strong>.
+          ditugaskan. Hubungi Admin PIC Event atau Developer untuk menugaskan Booth Anda di menu{' '}
+          <strong>Authorized → PIC per Booth / Brand</strong>.
         </p>
       </div>
     );
@@ -3389,16 +3396,38 @@ export const StorageBoothPanel: React.FC<StorageBoothPanelProps> = ({
                         {rec.notes ? ` · "${rec.notes}"` : ''}
                       </div>
                     </div>
-                    {onDeleteBoothReceipt && (
+                    <div className="flex items-center gap-1.5 self-start sm:self-center shrink-0">
                       <button
                         type="button"
-                        onClick={() => onDeleteBoothReceipt(rec.id)}
-                        className="p-1.5 text-slate-400 hover:text-red-600 rounded-lg self-start sm:self-center shrink-0"
-                        title="Hapus catatan penerimaan"
+                        onClick={() => {
+                          const linkedShip = rec.linkedShipmentId
+                            ? pendingBoothShipments.find((sh) => sh.id === rec.linkedShipmentId) ||
+                              null
+                            : null;
+                          setBaDoc(
+                            buildBeritaAcaraFromBoothReceipt(rec, {
+                              linkedShipment: linkedShip,
+                              boothName: resolveBoothName(rec.boothId, rec.boothName),
+                            })
+                          );
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-indigo-800 bg-indigo-50 border border-indigo-200 rounded-lg hover:bg-indigo-100"
+                        title="Buka Berita Acara untuk tanda tangan digital di layar HP atau cetak PDF"
                       >
-                        <Trash2 className="w-3.5 h-3.5" />
+                        <Printer className="w-3 h-3" />
+                        BA / TTD Digital
                       </button>
-                    )}
+                      {onDeleteBoothReceipt && (
+                        <button
+                          type="button"
+                          onClick={() => onDeleteBoothReceipt(rec.id)}
+                          className="p-1.5 text-slate-400 hover:text-red-600 rounded-lg"
+                          title="Hapus catatan penerimaan"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
                   </div>
                 ))}
               </div>
@@ -4434,6 +4463,8 @@ export const StorageBoothPanel: React.FC<StorageBoothPanelProps> = ({
         isSubmitting={modalSubmitting || busyBoothAction}
         onClose={() => setReviewPayload(null)}
       />
+
+      <SuratJalanModal data={baDoc} onClose={() => setBaDoc(null)} />
     </div>
   );
 };

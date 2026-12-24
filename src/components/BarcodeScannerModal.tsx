@@ -34,6 +34,12 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
   const regionId = `barcode-scan-${reactId}`;
   const scannerRef = useRef<Html5Qrcode | null>(null);
   const lastScanRef = useRef<{ code: string; ts: number }>({ code: '', ts: 0 });
+  const onScanRef = useRef(onScan);
+  const onCloseRef = useRef(onClose);
+  const continuousRef = useRef(continuous);
+  onScanRef.current = onScan;
+  onCloseRef.current = onClose;
+  continuousRef.current = continuous;
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
   const [lastDetected, setLastDetected] = useState<string | null>(null);
@@ -70,9 +76,9 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
             }
             lastScanRef.current = { code: clean, ts: now };
             setLastDetected(clean);
-            onScan(clean);
-            if (!continuous) {
-              onClose();
+            onScanRef.current(clean);
+            if (!continuousRef.current) {
+              onCloseRef.current();
             }
           },
           () => {
@@ -116,7 +122,7 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
           });
       }
     };
-  }, [open, regionId, continuous, onScan, onClose]);
+  }, [open, regionId]);
 
   if (!open) return null;
 

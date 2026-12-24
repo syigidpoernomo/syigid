@@ -3,6 +3,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  limit,
   onSnapshot,
   query,
   serverTimestamp,
@@ -570,15 +571,26 @@ export function subscribeStoreJoinRequestsForStore(
 }
 
 export function subscribeTeamUsersForStore(
+  storeId: string,
   onData: (users: UserProfile[]) => void,
   onError?: (err: Error) => void
 ): Unsubscribe {
-  const q = query(collection(db, 'users'), where('orgScope', '==', ORG_SCOPE));
+  if (!isValidStoreId(storeId)) {
+    onData([]);
+    return () => {};
+  }
+  const q = query(
+    collection(db, 'users'),
+    where('orgScope', '==', ORG_SCOPE),
+    where('storeId', '==', storeId),
+    limit(150)
+  );
   return onSnapshot(
     q,
     (snap) => {
       const list: UserProfile[] = snap.docs.map((d) => {
         const data = d.data();
+        const rawStoreId = typeof data.storeId === 'string' ? data.storeId.trim() : '';
         return {
           uid: String(data.uid || d.id),
           email: String(data.email || ''),
@@ -587,6 +599,7 @@ export function subscribeTeamUsersForStore(
           assignedBoothIds: Array.isArray(data.assignedBoothIds)
             ? data.assignedBoothIds.map((id) => String(id)).filter(Boolean)
             : [],
+          storeId: rawStoreId || undefined,
           isActive: data.isActive !== false,
           orgScope: ORG_SCOPE,
         };
@@ -607,6 +620,7 @@ export async function updateStoreMemberAuthorization(
   targetUid: string,
   role: UserProfile['role'],
   assignedBoothIds: string[],
+  storeId: string,
   isActive = true
 ): Promise<void> {
   const path = `users/${targetUid}`;
@@ -615,16 +629,101 @@ export async function updateStoreMemberAuthorization(
       role === 'STAFF_BOOTH'
         ? Array.from(new Set(assignedBoothIds.filter(Boolean))).slice(0, 20)
         : [];
-    await updateDoc(doc(db, 'users', targetUid), {
+    const payload: Record<string, unknown> = {
       role,
       assignedBoothIds: cleanBooths,
       isActive,
       updatedAt: serverTimestamp(),
-    });
+    };
+    if (isValidStoreId(storeId)) {
+      payload.storeId = storeId;
+    }
+    await updateDoc(doc(db, 'users', targetUid), payload);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
     throw error;
   }
+}
+
+export async function syncStoreMembersStoreId(
+  store: StoreWorkspace,
+  allUsers: UserProfile[],
+  allStores: StoreWorkspace[] = []
+): Promise<number> {
+  if (!isValidStoreId(store.id)) return 0;
+  const emailSet = new Set(store.allowedEmails.map((e) => e.trim().toLowerCase()));
+  const storeAllowedMap = new Map<string, Set<string>>();
+  allStores.forEach((s) => {
+    storeAllowedMap.set(
+      s.id,
+      new Set(s.allowedEmails.map((e) => e.trim().toLowerCase()))
+    );
+  });
+
+  const targets = allUsers.filter((u) => {
+    if (u.role === 'SUPER_ADMIN') return false;
+    const emailLower = (u.email || '').trim().toLowerCase();
+    if (!emailSet.has(emailLower)) return false;
+    if (u.storeId === store.id) return false;
+    if (!u.storeId) return true;
+    const prevStoreEmails = storeAllowedMap.get(u.storeId);
+    return !prevStoreEmails || !prevStoreEmails.has(emailLower);
+  });
+
+  if (targets.length === 0) return 0;
+  const batch = writeBatch(db);
+  targets.slice(0, 400).forEach((u) => {
+    batch.update(doc(db, 'users', u.uid), {
+      storeId: store.id,
+      updatedAt: serverTimestamp(),
+    });
+  });
+  await batch.commit();
+  return Math.min(targets.length, 400);
+}
+
+export async function syncUsersStoreIdsForStores(
+  stores: StoreWorkspace[],
+  allUsers: UserProfile[]
+): Promise<number> {
+  const emailToStoreId = new Map<string, string>();
+  const storeAllowedMap = new Map<string, Set<string>>();
+  stores.forEach((s) => {
+    if (!isValidStoreId(s.id)) return;
+    const set = new Set<string>();
+    s.allowedEmails.forEach((raw) => {
+      const e = raw.trim().toLowerCase();
+      if (!e) return;
+      set.add(e);
+      if (!emailToStoreId.has(e)) {
+        emailToStoreId.set(e, s.id);
+      }
+    });
+    storeAllowedMap.set(s.id, set);
+  });
+
+  const updates: Array<{ uid: string; storeId: string }> = [];
+  allUsers.forEach((u) => {
+    if (u.role === 'SUPER_ADMIN') return;
+    const emailLower = (u.email || '').trim().toLowerCase();
+    if (!emailLower) return;
+    if (u.storeId && storeAllowedMap.get(u.storeId)?.has(emailLower)) return;
+    const matchedStoreId = emailToStoreId.get(emailLower);
+    if (matchedStoreId && matchedStoreId !== u.storeId) {
+      updates.push({ uid: u.uid, storeId: matchedStoreId });
+    }
+  });
+
+  if (updates.length === 0) return 0;
+  const batch = writeBatch(db);
+  updates.slice(0, 400).forEach((item) => {
+    batch.update(doc(db, 'users', item.uid), {
+      storeId: item.storeId,
+      updatedAt: serverTimestamp(),
+    });
+  });
+  await batch.commit();
+  return Math.min(updates.length, 400);
 }
 
 export async function submitStoreJoinRequest(
@@ -687,11 +786,13 @@ export async function approveStoreJoinRequest(
     const targetUserSnap = await getDoc(targetUserRef);
     if (
       targetUserSnap.exists() &&
+      targetUserSnap.id !== actor.uid &&
       targetUserSnap.data().role !== 'SUPER_ADMIN'
     ) {
       batch.update(targetUserRef, {
         role: safeRole,
         assignedBoothIds: cleanBooths,
+        storeId: targetStore.id,
         isActive: true,
         updatedAt: serverTimestamp(),
       });

@@ -87,12 +87,14 @@ function timestampToIso(val: unknown): string | undefined {
 }
 
 function mapUserProfile(data: DocumentData): UserProfile {
+  const rawStoreId = typeof data.storeId === 'string' ? data.storeId.trim() : '';
   return {
     uid: String(data.uid || ''),
     email: String(data.email || ''),
     displayName: String(data.displayName || 'Staff'),
     role: (data.role as UserRole) || 'PENDING',
     assignedBoothIds: Array.isArray(data.assignedBoothIds) ? data.assignedBoothIds.map(String) : [],
+    storeId: rawStoreId || undefined,
     isActive: Boolean(data.isActive),
     orgScope: ORG_SCOPE,
     createdAt: timestampToIso(data.createdAt),
@@ -969,7 +971,7 @@ export async function bootstrapDefaultWarehouses(
         code: 'TOKO',
         name: 'Storage Toko',
         type: 'TOKO',
-        address: 'Storage Suplai Toko Utama',
+        address: 'Storage Suplai Toko',
       },
       {
         id: DEFAULT_EVENT_WAREHOUSE_ID,
@@ -2185,13 +2187,13 @@ export async function deleteUserAccount(
   targetUser: UserProfile
 ): Promise<void> {
   if (adminProfile.role !== 'SUPER_ADMIN') {
-    throw new Error('Hanya Admin Utama yang dapat menghapus akun tim.');
+    throw new Error('Hanya Developer yang dapat menghapus akun tim.');
   }
   if (targetUser.uid === adminProfile.uid) {
     throw new Error('Tidak dapat menghapus akun Anda sendiri.');
   }
   if (targetUser.role === 'SUPER_ADMIN') {
-    throw new Error('Akun Admin Utama tidak dapat dihapus langsung.');
+    throw new Error('Akun Developer tidak dapat dihapus langsung.');
   }
 
   const path = `users/${targetUser.uid}`;
@@ -3611,7 +3613,7 @@ export async function saveCloudWhitewashMeta(
   meta: Omit<CloudWhitewashMeta, 'executedByUid' | 'executedByName'>
 ): Promise<CloudWhitewashMeta> {
   if (adminProfile.role !== 'SUPER_ADMIN') {
-    throw new Error('Hanya Admin Utama yang dapat menyinkronkan Pemutihan Event ke cloud.');
+    throw new Error('Hanya Developer yang dapat menyinkronkan Pemutihan Event ke cloud.');
   }
   const path = 'roleSettings/default';
   const ref = doc(db, 'roleSettings', 'default');
@@ -3705,7 +3707,7 @@ export async function whitewashCloudEventData(
   deactivatedProducts: number;
 }> {
   if (adminProfile.role !== 'SUPER_ADMIN') {
-    throw new Error('Hanya Admin Utama yang dapat memutihkan data cloud event.');
+    throw new Error('Hanya Developer yang dapat memutihkan data cloud event.');
   }
 
   let deletedShipments = 0;

@@ -104,7 +104,19 @@ service cloud.firestore {
     }
 
     function isStoreTeamManager() {
-      return isSupervisorEvent() || isAdminToko() || (isStaffEvent() && !isScopedEventStaff());
+      return isSupervisorEvent();
+    }
+
+    function hasAssignedStoreId(data) {
+      return ('storeId' in data) && data.storeId is string && data.storeId.size() > 0;
+    }
+
+    function isSameStoreMember(targetData) {
+      return isSupervisorEvent() &&
+        hasAssignedStoreId(userDoc()) &&
+        hasAssignedStoreId(targetData) &&
+        targetData.storeId == userDoc().storeId &&
+        targetData.role != 'SUPER_ADMIN';
     }
 
     function isUnscopedEventStaff() {
@@ -152,13 +164,14 @@ service cloud.firestore {
           'uid', 'email', 'displayName', 'role', 'assignedBoothIds', 'isActive', 'orgScope', 'createdAt', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
-          'uid', 'email', 'displayName', 'role', 'assignedBoothIds', 'isActive', 'orgScope', 'createdAt', 'updatedAt'
+          'uid', 'email', 'displayName', 'role', 'assignedBoothIds', 'storeId', 'isActive', 'orgScope', 'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.uid) &&
         data.email is string && data.email.size() >= 3 && data.email.size() <= 200 &&
         data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
         isValidRole(data.role) &&
         isValidStringList(data.assignedBoothIds, 20, 64) &&
+        (!('storeId' in data) || data.storeId == null || isValidStoreId(data.storeId)) &&
         data.isActive is bool &&
         isValidOrgScope(data.orgScope) &&
         data.createdAt is timestamp &&
@@ -1028,8 +1041,23 @@ service cloud.firestore {
     // 1. Users Collection (PII Isolated, Zero Self-Privilege Escalation)
     // =========================================================================
     match /users/{uid} {
-      allow get: if isVerified() && isValidId(uid) && (isOwner(uid) || isSuperAdmin() || isStoreTeamManager());
-      allow list: if isVerified() && (isSuperAdmin() || isStoreTeamManager()) && existing().orgScope == 'kartustok-internal';
+      allow get: if isVerified() && isValidId(uid) && (
+        isOwner(uid) ||
+        isSuperAdmin() ||
+        isSameStoreMember(resource.data) ||
+        (isSupervisorEvent() &&
+          hasAssignedStoreId(userDoc()) &&
+          !hasAssignedStoreId(resource.data) &&
+          resource.data.role == 'PENDING' &&
+          resource.data.orgScope == 'kartustok-internal')
+      );
+      allow list: if isVerified() && (
+        isSuperAdmin() ||
+        (isSupervisorEvent() &&
+          hasAssignedStoreId(userDoc()) &&
+          existing().orgScope == 'kartustok-internal' &&
+          existing().storeId == userDoc().storeId)
+      );
 
       allow create: if isVerified() &&
         isValidId(uid) &&
@@ -1040,7 +1068,7 @@ service cloud.firestore {
         (
           (isOwner(uid) && incoming().email == request.auth.token.email && (
             (isBootstrappedSuperAdmin() && incoming().role == 'SUPER_ADMIN' && incoming().isActive == true) ||
-            (incoming().role == 'PENDING' && incoming().assignedBoothIds.size() == 0 && incoming().isActive == true)
+            (incoming().role == 'PENDING' && incoming().assignedBoothIds.size() == 0 && incoming().isActive == true && !hasAssignedStoreId(incoming()))
           )) ||
           isSuperAdmin()
         );
@@ -1053,17 +1081,18 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         (
           (isSuperAdmin() &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['role', 'assignedBoothIds', 'isActive', 'displayName', 'updatedAt'])) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['role', 'assignedBoothIds', 'storeId', 'isActive', 'displayName', 'updatedAt'])) ||
           (isSupervisorEvent() &&
             !isOwner(uid) &&
             existing().role != 'SUPER_ADMIN' &&
+            hasAssignedStoreId(userDoc()) &&
+            (
+              (hasAssignedStoreId(existing()) && existing().storeId == userDoc().storeId) ||
+              (!hasAssignedStoreId(existing()) && existing().role == 'PENDING' && canAccessStore(userDoc().storeId))
+            ) &&
+            incoming().storeId == userDoc().storeId &&
             incoming().role in ['ADMIN_GUDANG_TOKO', 'STAFF_GUDANG_EVENT', 'SUPERVISOR_EVENT', 'STAFF_BOOTH', 'TRANSPORTER', 'PENDING'] &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['role', 'assignedBoothIds', 'isActive', 'updatedAt'])) ||
-          ((isAdminToko() || (isStaffEvent() && !isScopedEventStaff())) &&
-            !isOwner(uid) &&
-            existing().role in ['PENDING', 'STAFF_BOOTH', 'TRANSPORTER'] &&
-            incoming().role in ['STAFF_BOOTH', 'TRANSPORTER', 'PENDING'] &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['role', 'assignedBoothIds', 'isActive', 'updatedAt'])) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['role', 'assignedBoothIds', 'storeId', 'isActive', 'updatedAt'])) ||
           (isOwner(uid) &&
             incoming().role == existing().role &&
             incoming().assignedBoothIds == existing().assignedBoothIds &&

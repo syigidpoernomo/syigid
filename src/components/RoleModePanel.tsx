@@ -589,7 +589,7 @@ export const RoleModePanel: React.FC<RoleModePanelProps> = ({
             <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
                 <h3 className="text-sm font-semibold text-slate-900">
-                  Role Mode Khusus PIC Booth (Per Brand)
+                  Authorized Khusus PIC Booth (Per Brand)
                 </h3>
                 <p className="text-xs text-slate-600 mt-0.5 leading-relaxed">
                   Setiap PIC Booth hanya dapat melihat dan mengakses Booth miliknya sendiri
@@ -1001,7 +1001,7 @@ export const RoleModePanel: React.FC<RoleModePanelProps> = ({
                                 setReviewPayload({
                                   title: 'Hapus Akun dari Daftar Tim',
                                   question: 'Yakin ingin menghapus akun ini?',
-                                  subtitle: `Akun ${u.displayName} (${u.email}) akan dihapus permanen dari daftar Role Mode. Jika pemilik akun Google ini login lagi nanti, statusnya akan kembali menjadi Menunggu Persetujuan.`,
+                                  subtitle: `Akun ${u.displayName} (${u.email}) akan dihapus permanen dari daftar Authorized. Jika pemilik akun Google ini login lagi nanti, statusnya akan kembali menjadi Menunggu Persetujuan.`,
                                   metadata: [
                                     { label: 'Nama Tampilan', value: u.displayName, emphasis: true },
                                     { label: 'Email', value: u.email },
@@ -1466,7 +1466,7 @@ export const RoleModePanel: React.FC<RoleModePanelProps> = ({
                                     subtitle:
                                       assignedUsersWithRole.length > 0
                                         ? `Ada ${assignedUsersWithRole.length} akun staf yang memakai role ini; mereka otomatis dikembalikan ke status Menunggu Persetujuan.`
-                                        : 'Role ini akan dihapus dari daftar Role Mode dan pilihan peran tim (dapat dipulihkan kapan saja).',
+                                        : 'Role ini akan dihapus dari daftar Authorized dan pilihan peran tim (dapat dipulihkan kapan saja).',
                                     confirmTone: 'red',
                                     confirmLabel: 'Ya, Sudah Benar & Hapus Role',
                                     metadata: [
@@ -1679,7 +1679,7 @@ export const RoleModePanel: React.FC<RoleModePanelProps> = ({
                         {isSuperAdminRow && (
                           <span className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-100 text-[11px] font-semibold text-slate-700">
                             <Check className="w-3.5 h-3.5 text-emerald-700" />
-                            Role Mode (Selalu Aktif)
+                            Authorized (Selalu Aktif)
                           </span>
                         )}
                       </div>

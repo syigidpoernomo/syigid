@@ -349,7 +349,7 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
               </h2>
               <p className="text-xs text-slate-600 leading-relaxed">
                 Masuk sebagai <strong>{userProfile.displayName}</strong> (
-                <span className="break-all">{userProfile.email}</span>). Hubungi Admin Utama untuk
+                <span className="break-all">{userProfile.email}</span>). Hubungi Developer untuk
                 mengaktifkan akses Anda.
               </p>
             </div>

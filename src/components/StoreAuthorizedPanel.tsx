@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   Check,
   CheckCircle2,
   Clock,
@@ -32,10 +33,10 @@ interface StoreAuthorizedPanelProps {
   joinRequests: StoreJoinRequest[];
   allBooths: BoothProfile[];
   roleLabels: Record<UserRole, string>;
+  storeDocExists?: boolean;
 }
 
-const ROLE_OPTIONS_FOR_PIC_STORE_OR_EVENT: UserRole[] = ['STAFF_BOOTH', 'TRANSPORTER'];
-const ROLE_OPTIONS_FOR_SUPERVISOR: UserRole[] = [
+const ASSIGNABLE_ROLES: UserRole[] = [
   'ADMIN_GUDANG_TOKO',
   'STAFF_GUDANG_EVENT',
   'STAFF_BOOTH',
@@ -49,14 +50,9 @@ export const StoreAuthorizedPanel: React.FC<StoreAuthorizedPanelProps> = ({
   joinRequests,
   allBooths,
   roleLabels,
+  storeDocExists = true,
 }) => {
-  const isDeveloper = currentUser.role === 'SUPER_ADMIN';
-  const isSupervisor = currentUser.role === 'SUPERVISOR_EVENT';
-
-  const allowedAssignableRoles: UserRole[] = useMemo(() => {
-    if (isDeveloper || isSupervisor) return ROLE_OPTIONS_FOR_SUPERVISOR;
-    return ROLE_OPTIONS_FOR_PIC_STORE_OR_EVENT;
-  }, [isDeveloper, isSupervisor]);
+  const allowedAssignableRoles = ASSIGNABLE_ROLES;
 
   const [roleDraftByReq, setRoleDraftByReq] = useState<Record<string, UserRole>>({});
   const [boothDraftByReq, setBoothDraftByReq] = useState<Record<string, string[]>>({});
@@ -73,22 +69,15 @@ export const StoreAuthorizedPanel: React.FC<StoreAuthorizedPanelProps> = ({
     [joinRequests, activeStore.id]
   );
 
-  // Members belonging to this store (matched by allowedEmails)
+  // Members strictly locked to this store by database storeId
   const storeMembers = useMemo(() => {
-    const emailSet = new Set(activeStore.allowedEmails.map((e) => e.trim().toLowerCase()));
     return allUsers
       .filter((u) => {
         if (u.role === 'SUPER_ADMIN') return false;
-        const emailLower = (u.email || '').trim().toLowerCase();
-        if (!emailSet.has(emailLower)) return false;
-        // PIC Storage Toko & PIC Event only manage Kurir & PIC Booth (and see them cleanly)
-        if (!isDeveloper && !isSupervisor) {
-          return u.role === 'STAFF_BOOTH' || u.role === 'TRANSPORTER';
-        }
-        return true;
+        return u.storeId === activeStore.id;
       })
       .sort((a, b) => a.displayName.localeCompare(b.displayName, 'id'));
-  }, [allUsers, activeStore.allowedEmails, isDeveloper, isSupervisor]);
+  }, [allUsers, activeStore.id]);
 
   const boothNameById = useMemo(() => {
     const map = new Map<string, string>();
@@ -100,6 +89,13 @@ export const StoreAuthorizedPanel: React.FC<StoreAuthorizedPanelProps> = ({
     list.includes(boothId) ? list.filter((id) => id !== boothId) : [...list, boothId];
 
   const handleApprove = async (req: StoreJoinRequest) => {
+    if (!storeDocExists) {
+      setFeedback({
+        type: 'err',
+        text: 'Data toko ini belum tersimpan di server. Minta Developer menyimpan toko ini sekali di Panel Developer → Menu sebelum menyetujui staf baru.',
+      });
+      return;
+    }
     const chosenRole = roleDraftByReq[req.id] || 'STAFF_BOOTH';
     const chosenBooths = boothDraftByReq[req.id] || [];
     setFeedback(null);
@@ -159,7 +155,13 @@ export const StoreAuthorizedPanel: React.FC<StoreAuthorizedPanelProps> = ({
     setSavingUid(member.uid);
     setFeedback(null);
     try {
-      await updateStoreMemberAuthorization(member.uid, editRole, editBoothIds, member.isActive);
+      await updateStoreMemberAuthorization(
+        member.uid,
+        editRole,
+        editBoothIds,
+        activeStore.id,
+        member.isActive
+      );
       setEditingUid(null);
       setFeedback({
         type: 'ok',
@@ -193,9 +195,8 @@ export const StoreAuthorizedPanel: React.FC<StoreAuthorizedPanelProps> = ({
               Authorized — {activeStore.name}
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              {isDeveloper || isSupervisor
-                ? `Atur tim internal & setujui staf baru yang masuk memakai Kode Toko ${activeStore.code}.`
-                : `Atur akses khusus PIC Storage Booth & Kurir untuk toko ${activeStore.name} (${activeStore.code}).`}
+              Atur tim internal &amp; setujui staf baru yang masuk memakai Kode Toko{' '}
+              {activeStore.code}.
             </p>
           </div>
         </div>
@@ -204,6 +205,29 @@ export const StoreAuthorizedPanel: React.FC<StoreAuthorizedPanelProps> = ({
           Kode: {activeStore.code}
         </div>
       </div>
+
+      {!currentUser.storeId && (
+        <div className="px-4 py-3 rounded-xl border border-amber-200 bg-amber-50 text-amber-900 text-xs flex items-start gap-2.5">
+          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
+          <div>
+            <strong>Profil akun Anda belum terkunci ke ID toko ini di database.</strong> Daftar
+            staf &amp; persetujuan akan aktif setelah <strong>Developer</strong> menekan{' '}
+            <strong>Sinkronkan Toko Staf</strong> satu kali di{' '}
+            <strong>Panel Developer → Menu</strong>.
+          </div>
+        </div>
+      )}
+
+      {!storeDocExists && (
+        <div className="px-4 py-3 rounded-xl border border-amber-200 bg-amber-50 text-amber-900 text-xs flex items-start gap-2.5">
+          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
+          <div>
+            <strong>Data toko belum tersimpan di server.</strong> Persetujuan staf baru dinonaktifkan
+            sementara. Minta <strong>Developer</strong> membuka{' '}
+            <strong>Panel Developer → Menu</strong> lalu simpan toko ini satu kali terlebih dahulu.
+          </div>
+        </div>
+      )}
 
       {feedback && (
         <div
@@ -341,7 +365,7 @@ export const StoreAuthorizedPanel: React.FC<StoreAuthorizedPanelProps> = ({
                     </button>
                     <button
                       type="button"
-                      disabled={busy}
+                      disabled={busy || !storeDocExists}
                       onClick={() => void handleApprove(req)}
                       className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-emerald-700 rounded-lg hover:bg-emerald-800 disabled:opacity-50"
                     >
@@ -364,9 +388,7 @@ export const StoreAuthorizedPanel: React.FC<StoreAuthorizedPanelProps> = ({
       <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
         <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
           <Users className="w-4 h-4 text-slate-500" />
-          {isDeveloper || isSupervisor
-            ? `Tim Toko Ini (${storeMembers.length})`
-            : `PIC Booth & Kurir Toko Ini (${storeMembers.length})`}
+          Tim Toko Ini ({storeMembers.length})
         </div>
 
         {storeMembers.length === 0 ? (
@@ -380,10 +402,8 @@ export const StoreAuthorizedPanel: React.FC<StoreAuthorizedPanelProps> = ({
               const isSelf = member.uid === currentUser.uid;
               const canEdit =
                 !isSelf &&
-                (isDeveloper ||
-                  isSupervisor ||
-                  member.role === 'STAFF_BOOTH' ||
-                  member.role === 'TRANSPORTER');
+                member.role !== 'SUPER_ADMIN' &&
+                member.role !== 'SUPERVISOR_EVENT';
               const busy = savingUid === member.uid;
 
               return (

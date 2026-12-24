@@ -60,6 +60,7 @@ interface AdminStoresHubProps {
   onDeleteStore: (store: StoreWorkspace) => Promise<void>;
   onApproveJoinRequest: (req: StoreJoinRequest, store: StoreWorkspace) => Promise<void>;
   onRejectJoinRequest: (reqId: string) => Promise<void>;
+  onSyncStaffStores?: () => Promise<number>;
   onSignOut: () => void;
   // Admin-centralized Role Mode props
   authReady: boolean;
@@ -109,6 +110,7 @@ export const AdminStoresHub: React.FC<AdminStoresHubProps> = ({
   onDeleteStore,
   onApproveJoinRequest,
   onRejectJoinRequest,
+  onSyncStaffStores,
   onSignOut,
   authReady,
   signingIn,
@@ -138,6 +140,7 @@ export const AdminStoresHub: React.FC<AdminStoresHubProps> = ({
   const [submitting, setSubmitting] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [processingReqId, setProcessingReqId] = useState<string | null>(null);
+  const [syncingStaffStores, setSyncingStaffStores] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   const pendingUsersCount = useMemo(
@@ -556,6 +559,73 @@ export const AdminStoresHub: React.FC<AdminStoresHubProps> = ({
             </div>
           </div>
         </div>
+
+        {/* Store ID Isolation Sync Prompt (for legacy staff profiles missing storeId) */}
+        {(() => {
+          if (!onSyncStaffStores) return null;
+          const storeAllowedMap = new Map<string, Set<string>>();
+          const knownEmailSet = new Set<string>();
+          mergedStores.forEach((s) => {
+            const set = new Set<string>();
+            s.allowedEmails.forEach((raw) => {
+              const e = raw.trim().toLowerCase();
+              if (!e) return;
+              set.add(e);
+              knownEmailSet.add(e);
+            });
+            storeAllowedMap.set(s.id, set);
+          });
+          const unsyncedCount = cloudUsers.filter((u) => {
+            if (u.role === 'SUPER_ADMIN') return false;
+            const e = (u.email || '').trim().toLowerCase();
+            if (!knownEmailSet.has(e)) return false;
+            if (!u.storeId) return true;
+            return !storeAllowedMap.get(u.storeId)?.has(e);
+          }).length;
+          if (unsyncedCount === 0) return null;
+          return (
+            <div className="bg-amber-50 border border-amber-200 rounded-xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+              <div className="text-amber-950">
+                <strong>Penguncian Toko Database:</strong> Ada{' '}
+                <strong>{unsyncedCount} akun staf</strong> yang profilnya belum terkunci ke ID
+                toko masing-masing. Klik sinkron untuk mengaktifkan isolasi database penuh.
+              </div>
+              <button
+                type="button"
+                disabled={syncingStaffStores}
+                onClick={async () => {
+                  setSyncingStaffStores(true);
+                  setFeedback(null);
+                  try {
+                    const count = await onSyncStaffStores();
+                    setFeedback({
+                      type: 'ok',
+                      text: `${count} profil staf berhasil dikunci ke toko masing-masing di database.`,
+                    });
+                  } catch (err) {
+                    setFeedback({
+                      type: 'err',
+                      text:
+                        err instanceof Error && !err.message.trim().startsWith('{')
+                          ? err.message
+                          : 'Gagal menyinkronkan penguncian toko staf.',
+                    });
+                  } finally {
+                    setSyncingStaffStores(false);
+                  }
+                }}
+                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg bg-amber-700 text-white font-semibold hover:bg-amber-800 disabled:opacity-50 whitespace-nowrap shrink-0"
+              >
+                {syncingStaffStores ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                )}
+                Sinkronkan Toko Staf ({unsyncedCount})
+              </button>
+            </div>
+          );
+        })()}
 
         {/* Feedback Banner */}
         {feedback && (

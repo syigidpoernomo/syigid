@@ -169,7 +169,7 @@ export const PinAuthorityModal: React.FC<PinAuthorityModalProps> = ({
     setSuccessMsg(null);
 
     if (!canManagePin) {
-      setErrorMsg('Hanya Admin Utama yang dapat mengubah PIN global.');
+      setErrorMsg('Hanya Developer yang dapat mengubah PIN global.');
       return;
     }
     if (!adminDirectReset && hashAuthorityPin(currentPin) !== config.pinHash) {
@@ -214,7 +214,7 @@ export const PinAuthorityModal: React.FC<PinAuthorityModalProps> = ({
     setSuccessMsg(null);
 
     if (!canManagePin) {
-      setErrorMsg('Hanya Admin Utama yang dapat mengaktifkan atau menonaktifkan PIN global.');
+      setErrorMsg('Hanya Developer yang dapat mengaktifkan atau menonaktifkan PIN global.');
       return;
     }
 
@@ -429,14 +429,14 @@ export const PinAuthorityModal: React.FC<PinAuthorityModalProps> = ({
               </div>
 
               <div className="bg-blue-50/80 border border-blue-200 rounded-lg px-3.5 py-2.5 text-[11px] text-blue-900 leading-relaxed">
-                <strong>1 PIN Global untuk Semua Akun:</strong> Perubahan PIN oleh Admin Utama
+                <strong>1 PIN Global untuk Semua Akun:</strong> Perubahan PIN oleh Developer
                 otomatis tersinkronisasi ke seluruh perangkat dan akun staf secara real-time.
               </div>
 
               {!canManagePin ? (
                 <div className="bg-slate-50 border border-slate-200 rounded-lg px-3.5 py-3 text-xs text-slate-700 leading-relaxed">
-                  Hanya <strong>Admin Utama</strong> yang dapat mengubah atau menonaktifkan PIN kunci
-                  global. Hubungi Admin jika Anda memerlukan perubahan PIN.
+                  Hanya <strong>Developer</strong> yang dapat mengubah atau menonaktifkan PIN kunci
+                  global. Hubungi Developer jika Anda memerlukan perubahan PIN.
                 </div>
               ) : (
                 <>

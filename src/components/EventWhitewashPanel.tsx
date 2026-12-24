@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import * as XLSX from 'xlsx';
 import {
   AlertTriangle,
+  Archive,
   CheckCircle2,
   Download,
   Eraser,
@@ -9,6 +10,7 @@ import {
   RotateCcw,
   ShieldAlert,
   Sparkles,
+  Trash2,
 } from 'lucide-react';
 import type {
   BoothProfile,
@@ -16,6 +18,7 @@ import type {
   CourierShipment,
   DailyOpnameSession,
   DateColumnsConfig,
+  EventArchiveEntry,
   OutboundRecord,
   SaleRecord,
   StockItem,
@@ -37,6 +40,7 @@ export interface EventWhitewashOptions {
   newEventName: string;
   newStartIso: string;
   newEndIso: string;
+  archiveEventSummary: boolean;
 }
 
 interface EventWhitewashPanelProps {
@@ -52,6 +56,8 @@ interface EventWhitewashPanelProps {
   boothReceipts: BoothReceiptRecord[];
   eventBoothTransfers: TransferDocument[];
   booths: BoothProfile[];
+  archivedEvents?: EventArchiveEntry[];
+  onDeleteArchivedEvent?: (id: string) => void;
   onExecuteWhitewash: (
     options: EventWhitewashOptions
   ) => Promise<{ summary: string }> | { summary: string };
@@ -71,6 +77,7 @@ const DEFAULT_OPTIONS: EventWhitewashOptions = {
   newEventName: '',
   newStartIso: '',
   newEndIso: '',
+  archiveEventSummary: true,
 };
 
 export const EventWhitewashPanel: React.FC<EventWhitewashPanelProps> = ({
@@ -86,6 +93,8 @@ export const EventWhitewashPanel: React.FC<EventWhitewashPanelProps> = ({
   boothReceipts,
   eventBoothTransfers,
   booths,
+  archivedEvents = [],
+  onDeleteArchivedEvent,
   onExecuteWhitewash,
 }) => {
   const [options, setOptions] = useState<EventWhitewashOptions>(() => ({
@@ -94,6 +103,7 @@ export const EventWhitewashPanel: React.FC<EventWhitewashPanelProps> = ({
   }));
   const [confirmKeyword, setConfirmKeyword] = useState('');
   const [busy, setBusy] = useState(false);
+  const [backupDownloaded, setBackupDownloaded] = useState(false);
   const [resultBanner, setResultBanner] = useState<{
     type: 'success' | 'error';
     text: string;
@@ -139,6 +149,32 @@ export const EventWhitewashPanel: React.FC<EventWhitewashPanelProps> = ({
   if (options.applyNewEventSchedule && options.newEventName.trim()) {
     selectedActionLabels.push(`Ganti nama event baru: "${options.newEventName.trim()}"`);
   }
+  if (options.archiveEventSummary) {
+    selectedActionLabels.push('Simpan ringkasan angka akhir ke arsip riwayat event');
+  }
+
+  const handleDownloadArchiveExcel = () => {
+    if (archivedEvents.length === 0) return;
+    const wb = XLSX.utils.book_new();
+    const rows = archivedEvents.map((ev, idx) => ({
+      No: idx + 1,
+      NamaEvent: ev.eventName,
+      Periode: ev.periodLabel,
+      Diarsipkan: ev.archivedAt.slice(0, 10),
+      TotalSKU: ev.totalSkus,
+      TotalTransaksiSales: ev.totalSalesRecords,
+      QtyTerjual: ev.totalSalesQty,
+      OmzetRp: ev.totalSalesAmount,
+      TotalBarangKeluar: ev.totalOutbounds,
+      QtyKeluar: ev.totalOutboundQty,
+      TotalPengiriman: ev.totalShipments,
+      JumlahBooth: ev.totalBooths,
+      SesiOpname: ev.totalOpnames,
+      PenerimaanBooth: ev.totalBoothReceipts,
+    }));
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows), 'Arsip_Event');
+    XLSX.writeFile(wb, `arsip-riwayat-event-${new Date().toISOString().slice(0, 10)}.xlsx`);
+  };
 
   const handleDownloadBackup = () => {
     const wb = XLSX.utils.book_new();
@@ -195,6 +231,18 @@ export const EventWhitewashPanel: React.FC<EventWhitewashPanelProps> = ({
     }));
     XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(shipRows), 'Pengiriman');
 
+    if (booths.length > 0) {
+      const boothRows = booths.map((b) => ({
+        ID: b.id,
+        NamaBooth: b.name,
+        Kode: b.code || '-',
+        Alamat: b.address || '-',
+        Status: b.isActive ? 'Aktif' : 'Nonaktif',
+        JumlahSKU: Array.isArray(b.allowedItemIds) ? b.allowedItemIds.length : 0,
+      }));
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(boothRows), 'Daftar_Booth');
+    }
+
     const safeEventSlug = (dateConfig.eventName || 'event')
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, '-')
@@ -203,6 +251,7 @@ export const EventWhitewashPanel: React.FC<EventWhitewashPanelProps> = ({
       wb,
       `backup-${safeEventSlug}-${new Date().toISOString().slice(0, 10)}.xlsx`
     );
+    setBackupDownloaded(true);
   };
 
   const applyPresetEventBaru = () => {
@@ -294,7 +343,7 @@ export const EventWhitewashPanel: React.FC<EventWhitewashPanelProps> = ({
         <div className="bg-white border border-slate-200 rounded-xl p-3.5">
           <div className="text-[11px] font-medium text-slate-500">Event Aktif</div>
           <div className="text-sm font-bold text-slate-900 truncate mt-0.5">
-            {dateConfig.eventName || 'Event Utama'}
+            {dateConfig.eventName || 'Event Aktif'}
           </div>
         </div>
         <div className="bg-white border border-slate-200 rounded-xl p-3.5">
@@ -647,7 +696,7 @@ export const EventWhitewashPanel: React.FC<EventWhitewashPanelProps> = ({
             </div>
             <p className="text-xs text-slate-600 leading-relaxed">
               Tindakan ini akan membersihkan data yang Anda centang di sebelah kiri. Pengaturan
-              Role Mode dan daftar akun Google tim tetap dipertahankan.
+              Authorized dan daftar akun Google tim tetap dipertahankan.
             </p>
 
             <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-1.5">
@@ -665,6 +714,46 @@ export const EventWhitewashPanel: React.FC<EventWhitewashPanelProps> = ({
               )}
             </div>
 
+            <label className="flex items-start gap-2.5 p-2.5 rounded-xl bg-slate-50 border border-slate-200 cursor-pointer text-[11px] text-slate-700 hover:bg-slate-100/70">
+              <input
+                type="checkbox"
+                checked={options.archiveEventSummary}
+                onChange={(e) =>
+                  setOptions((prev) => ({
+                    ...prev,
+                    archiveEventSummary: e.target.checked,
+                  }))
+                }
+                className="mt-0.5 rounded border-slate-300 text-slate-900"
+              />
+              <span>
+                <strong className="text-slate-900 block">
+                  Arsipkan ringkasan angka akhir otomatis
+                </strong>
+                Menyimpan total SKU, penjualan, omzet, pengiriman &amp; booth ke riwayat internal
+                agar tren antar event mudah dibandingkan.
+              </span>
+            </label>
+
+            <div
+              className={`rounded-xl border px-3 py-2.5 text-[11px] flex items-start gap-2 ${
+                backupDownloaded
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                  : 'bg-amber-50 border-amber-200 text-amber-900'
+              }`}
+            >
+              {backupDownloaded ? (
+                <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-700" />
+              ) : (
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
+              )}
+              <span>
+                {backupDownloaded
+                  ? 'Cadangan Excel event ini sudah diunduh. Pastikan file tersimpan aman sebelum memutihkan data.'
+                  : 'Disarankan mengunduh cadangan Excel terlebih dahulu agar arsip data event tidak hilang saat dibersihkan.'}
+              </span>
+            </div>
+
             <div className="space-y-1.5 pt-1">
               <label className="block text-xs font-semibold text-slate-800">
                 Ketik <span className="font-mono text-red-700">PUTIHKAN</span> untuk mengaktifkan
@@ -680,74 +769,202 @@ export const EventWhitewashPanel: React.FC<EventWhitewashPanelProps> = ({
             </div>
           </div>
 
-          <button
-            type="button"
-            disabled={!canTrigger}
-            onClick={() => {
-              setReviewPayload({
-                title: 'Konfirmasi Pemutihan Event',
-                question: 'Apakah sudah benar?',
-                subtitle:
-                  'Pastikan Anda sudah mengunduh backup Excel jika diperlukan. Data yang dicentang akan dibersihkan sekarang.',
-                confirmTone: 'red',
-                confirmLabel: 'Ya, Sudah Benar & Putihkan Event',
-                metadata: [
-                  {
-                    label: 'Event Saat Ini',
-                    value: dateConfig.eventName || 'Event Utama',
-                    emphasis: true,
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={handleDownloadBackup}
+              className={`w-full inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 text-xs font-semibold rounded-lg border transition-colors ${
+                backupDownloaded
+                  ? 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100'
+                  : 'bg-amber-50 text-amber-900 border-amber-300 hover:bg-amber-100'
+              }`}
+            >
+              {backupDownloaded ? (
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+              ) : (
+                <Download className="w-4 h-4 shrink-0" />
+              )}
+              {backupDownloaded ? 'Backup Sudah Diunduh' : 'Unduh Backup Excel'}
+            </button>
+
+            <button
+              type="button"
+              disabled={!canTrigger}
+              onClick={() => {
+                setReviewPayload({
+                  title: 'Konfirmasi Pemutihan Event',
+                  question: 'Apakah sudah benar?',
+                  subtitle: backupDownloaded
+                    ? 'Cadangan Excel sudah diunduh. Data yang dicentang akan dibersihkan sekarang.'
+                    : 'Anda belum mengunduh backup Excel pada sesi ini. Pastikan arsip sudah aman sebelum melanjutkan.',
+                  confirmTone: 'red',
+                  confirmLabel: 'Ya, Sudah Benar & Putihkan Event',
+                  metadata: [
+                    {
+                      label: 'Event Saat Ini',
+                      value: dateConfig.eventName || 'Event Aktif',
+                      emphasis: true,
+                    },
+                    {
+                      label: 'Jumlah Tindakan',
+                      value: `${selectedActionLabels.length} pembersihan`,
+                    },
+                    {
+                      label: 'Status Backup Excel',
+                      value: backupDownloaded ? 'Sudah diunduh' : 'Belum diunduh',
+                    },
+                  ],
+                  items: selectedActionLabels.map((lbl, idx) => ({
+                    skuLabel: lbl,
+                    codeLabel: `#${idx + 1}`,
+                    qtyLabel: 'Bersihkan',
+                  })),
+                  onConfirm: async () => {
+                    setReviewPayload(null);
+                    setBusy(true);
+                    setResultBanner(null);
+                    try {
+                      const res = await onExecuteWhitewash(options);
+                      setConfirmKeyword('');
+                      setBackupDownloaded(false);
+                      setResultBanner({
+                        type: 'success',
+                        text: res.summary,
+                      });
+                    } catch (err) {
+                      setResultBanner({
+                        type: 'error',
+                        text:
+                          err instanceof Error
+                            ? err.message
+                            : 'Gagal memutihkan sebagian data event.',
+                      });
+                    } finally {
+                      setBusy(false);
+                    }
                   },
-                  {
-                    label: 'Jumlah Tindakan',
-                    value: `${selectedActionLabels.length} pembersihan`,
-                  },
-                ],
-                items: selectedActionLabels.map((lbl, idx) => ({
-                  skuLabel: lbl,
-                  codeLabel: `#${idx + 1}`,
-                  qtyLabel: 'Bersihkan',
-                })),
-                onConfirm: async () => {
-                  setReviewPayload(null);
-                  setBusy(true);
-                  setResultBanner(null);
-                  try {
-                    const res = await onExecuteWhitewash(options);
-                    setConfirmKeyword('');
-                    setResultBanner({
-                      type: 'success',
-                      text: res.summary,
-                    });
-                  } catch (err) {
-                    setResultBanner({
-                      type: 'error',
-                      text:
-                        err instanceof Error
-                          ? err.message
-                          : 'Gagal memutihkan sebagian data event.',
-                    });
-                  } finally {
-                    setBusy(false);
-                  }
-                },
-              });
-            }}
-            className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold text-white bg-red-700 rounded-lg hover:bg-red-800 disabled:opacity-40 transition-colors"
-          >
-            {busy ? (
-              <>
-                <Loader2 className="w-4 h-4 animate-spin" />
-                Sedang Memutihkan Event...
-              </>
-            ) : (
-              <>
-                <Eraser className="w-4 h-4" />
-                Tinjau &amp; Putihkan Event
-              </>
-            )}
-          </button>
+                });
+              }}
+              className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold text-white bg-red-700 rounded-lg hover:bg-red-800 disabled:opacity-40 transition-colors"
+            >
+              {busy ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  Memutihkan...
+                </>
+              ) : (
+                <>
+                  <Eraser className="w-4 h-4 shrink-0" />
+                  Tinjau &amp; Putihkan Event
+                </>
+              )}
+            </button>
+          </div>
         </div>
       </div>
+
+      {/* Automatic Event History Archive Comparison */}
+      <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <div className="px-5 py-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Archive className="w-4 h-4 text-slate-600" />
+            <div>
+              <h3 className="text-sm font-bold text-slate-900">
+                Riwayat Arsip Event ({archivedEvents.length})
+              </h3>
+              <p className="text-[11px] text-slate-500">
+                Ringkasan angka akhir event yang tersimpan otomatis saat Pemutihan Event dijalankan
+              </p>
+            </div>
+          </div>
+          {archivedEvents.length > 0 && (
+            <button
+              type="button"
+              onClick={handleDownloadArchiveExcel}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-800 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 shrink-0 self-start sm:self-auto"
+            >
+              <Download className="w-3.5 h-3.5" />
+              Unduh Excel Arsip
+            </button>
+          )}
+        </div>
+
+        {archivedEvents.length === 0 ? (
+          <div className="p-6 text-center text-xs text-slate-500">
+            Belum ada event yang diarsipkan. Saat Anda menjalankan Pemutihan Event dengan opsi{' '}
+            <strong>Arsipkan ringkasan angka akhir otomatis</strong> dicentang, perbandingan angka
+            antar event akan muncul di sini.
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs text-left border-collapse">
+              <thead>
+                <tr className="bg-slate-50 text-[11px] font-semibold text-slate-600 border-b border-slate-200">
+                  <th className="py-2.5 px-4">Nama Event</th>
+                  <th className="py-2.5 px-3">Diarsipkan</th>
+                  <th className="py-2.5 px-3 text-right">SKU</th>
+                  <th className="py-2.5 px-3 text-right">Qty Terjual</th>
+                  <th className="py-2.5 px-3 text-right">Omzet (Rp)</th>
+                  <th className="py-2.5 px-3 text-right">Keluar</th>
+                  <th className="py-2.5 px-3 text-right">Pengiriman</th>
+                  <th className="py-2.5 px-3 text-right">Booth</th>
+                  {onDeleteArchivedEvent && <th className="py-2.5 px-3 text-center w-12">Hapus</th>}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {archivedEvents.map((ev) => (
+                  <tr key={ev.id} className="hover:bg-slate-50/70">
+                    <td className="py-2.5 px-4">
+                      <div className="font-semibold text-slate-900">{ev.eventName}</div>
+                      {ev.periodLabel && (
+                        <div className="text-[10px] text-slate-500">{ev.periodLabel}</div>
+                      )}
+                    </td>
+                    <td className="py-2.5 px-3 font-mono text-slate-600 whitespace-nowrap">
+                      {new Date(ev.archivedAt).toLocaleDateString('id-ID', {
+                        day: '2-digit',
+                        month: 'short',
+                        year: 'numeric',
+                      })}
+                    </td>
+                    <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-800">
+                      {ev.totalSkus}
+                    </td>
+                    <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold text-emerald-800">
+                      {ev.totalSalesQty.toLocaleString('id-ID')}
+                    </td>
+                    <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold text-slate-900 whitespace-nowrap">
+                      Rp {ev.totalSalesAmount.toLocaleString('id-ID')}
+                    </td>
+                    <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-700">
+                      {ev.totalOutboundQty.toLocaleString('id-ID')}
+                    </td>
+                    <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-700">
+                      {ev.totalShipments}
+                    </td>
+                    <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-700">
+                      {ev.totalBooths}
+                    </td>
+                    {onDeleteArchivedEvent && (
+                      <td className="py-2.5 px-3 text-center">
+                        <button
+                          type="button"
+                          onClick={() => onDeleteArchivedEvent(ev.id)}
+                          className="p-1 text-slate-400 hover:text-red-600 rounded"
+                          title="Hapus arsip event ini"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </td>
+                    )}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
 
       <InputReviewModal
         review={reviewPayload}

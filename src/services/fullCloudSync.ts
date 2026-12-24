@@ -322,7 +322,7 @@ export async function saveCloudPinConfig(
   docExists: boolean
 ): Promise<void> {
   if (!profile.isActive || profile.role !== 'SUPER_ADMIN') {
-    throw new Error('Hanya Admin Utama (SUPER_ADMIN) yang dapat mengubah PIN kunci global.');
+    throw new Error('Hanya Developer yang dapat mengubah PIN kunci global.');
   }
   const path = 'workspaceSettings/default';
   const ref = doc(db, 'workspaceSettings', 'default');

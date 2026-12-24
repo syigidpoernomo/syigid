@@ -147,6 +147,18 @@ export interface ShipmentEventReceipt {
   totalReceivedQty: number;
 }
 
+export interface HandoverSignatureSlot {
+  dataUrl: string;
+  signerName?: string;
+  signedAt: string;
+}
+
+export interface HandoverSignatures {
+  sender?: HandoverSignatureSlot;
+  courier?: HandoverSignatureSlot;
+  recipient?: HandoverSignatureSlot;
+}
+
 export interface CourierShipment {
   id: string;
   resi: string;
@@ -186,6 +198,7 @@ export interface CourierShipment {
   podPhotoCaption?: string;
   podPhotoTakenAt?: string;
   podPhotoTakenBy?: string;
+  signatures?: HandoverSignatures;
 }
 
 export interface SheetConnection {
@@ -294,6 +307,7 @@ export interface BoothReceiptRecord {
   deductedFromOrigin?: boolean;
   items: BoothReceiptLine[];
   totalReceivedQty: number;
+  signatures?: HandoverSignatures;
 }
 
 export type JastiperKeepStatus = 'ACTIVE' | 'SOLD' | 'CANCELLED';
@@ -326,5 +340,22 @@ export interface JastiperKeepRecord {
   linkedSaleInvoiceNos?: string[];
   linkedOutboundIds?: string[];
   cancelReason?: string;
+}
+
+export interface EventArchiveEntry {
+  id: string;
+  eventName: string;
+  periodLabel: string;
+  archivedAt: string;
+  totalSkus: number;
+  totalSalesRecords: number;
+  totalSalesQty: number;
+  totalSalesAmount: number;
+  totalOutbounds: number;
+  totalOutboundQty: number;
+  totalShipments: number;
+  totalBooths: number;
+  totalOpnames: number;
+  totalBoothReceipts: number;
 }
 
