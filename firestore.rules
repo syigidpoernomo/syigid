@@ -1349,7 +1349,7 @@ service cloud.firestore {
           isSuperAdmin() ||
           isSupervisorEvent() ||
           (isAdminToko() && (incoming().locationId == 'gudang-toko' || (incoming().locationType in ['EVENT', 'BOOTH'] && incoming().physicalQty == 0))) ||
-          (isStaffEvent() && (incoming().locationType == 'EVENT' || (incoming().locationType == 'BOOTH' && incoming().physicalQty == 0) || (incoming().locationId == 'gudang-toko' && incoming().physicalQty == 0))) ||
+          (isStaffEvent() && (incoming().locationType == 'EVENT' || incoming().locationId == 'gudang-toko' || (incoming().locationType == 'BOOTH' && incoming().physicalQty == 0))) ||
           (isStaffBooth() && (isAssignedBooth(incoming().locationId) || (incoming().locationType == 'EVENT' && incoming().physicalQty == 0)))
         );
 
@@ -1374,8 +1374,8 @@ service cloud.firestore {
           )) ||
           (isStaffEvent() && (
             existing().locationType == 'EVENT' ||
-            (existing().locationType == 'BOOTH' && incoming().physicalQty == existing().physicalQty) ||
-            (existing().locationId == 'gudang-toko' && incoming().physicalQty == existing().physicalQty && incoming().inTransitQty >= existing().inTransitQty)
+            existing().locationId == 'gudang-toko' ||
+            (existing().locationType == 'BOOTH' && incoming().physicalQty == existing().physicalQty && incoming().inTransitQty >= existing().inTransitQty)
           )) ||
           (isStaffBooth() && (
             isAssignedBooth(existing().locationId) ||
@@ -1430,7 +1430,7 @@ service cloud.firestore {
             incoming().fromLocationId == 'gudang-toko' &&
             get(/databases/$(database)/documents/locations/$(incoming().toLocationId)).data.type == 'BOOTH' &&
             get(/databases/$(database)/documents/locations/$(incoming().toLocationId)).data.isActive == true &&
-            (isSuperAdmin() || isAdminToko() || isSupervisorEvent())) ||
+            (isSuperAdmin() || isAdminToko() || isSupervisorEvent() || canEventStaffAccessBooth(incoming().toLocationId))) ||
           (incoming().flowType == 'EVENT_TO_BOOTH' &&
             get(/databases/$(database)/documents/locations/$(incoming().fromLocationId)).data.type == 'EVENT' &&
             get(/databases/$(database)/documents/locations/$(incoming().toLocationId)).data.type == 'BOOTH' &&
@@ -1477,7 +1477,7 @@ service cloud.firestore {
             (
               isSuperAdmin() ||
               (existing().flowType == 'TOKO_TO_EVENT' && isAdminToko()) ||
-              (existing().flowType == 'TOKO_TO_BOOTH' && (isAdminToko() || isSupervisorEvent())) ||
+              (existing().flowType == 'TOKO_TO_BOOTH' && (isAdminToko() || isSupervisorEvent() || canEventStaffAccessBooth(existing().toLocationId))) ||
               (existing().flowType == 'EVENT_TO_BOOTH' && (canEventStaffAccessBooth(existing().toLocationId) || isSupervisorEvent())) ||
               (existing().flowType == 'EVENT_TO_TOKO' && (isStaffEvent() || isSupervisorEvent())) ||
               (existing().flowType == 'BOOTH_TO_EVENT' && (isSupervisorEvent() || canEventStaffAccessBooth(existing().fromLocationId) || isAssignedBooth(existing().fromLocationId)))

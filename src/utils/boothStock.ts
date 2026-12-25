@@ -223,15 +223,12 @@ export function computeBoothStockRows({
 
   for (const r of receipts) {
     if (!allBoothIds.has(r.boothId)) continue;
-    const receiptBooth = boothById.get(r.boothId);
     const inScope = targetBoothIds.has(r.boothId);
     for (const line of r.items || []) {
       const qty = Math.max(0, Math.round(Number(line.qtyReceived) || 0));
       if (qty <= 0) continue;
-      // Strict per-Booth brand isolation so mixed receipts never show wrong brand items
-      if (receiptBooth && !lineMatchesBooth(receiptBooth, booths, line, null)) {
-        continue;
-      }
+      // Confirmed receipts already carry an explicit boothId (r.boothId) — always credit
+      // that booth's SKU & Qty so Storage Toko bypass or manual receipts never vanish.
       const target = resolveRow(line, inScope || includeAllCatalogRows);
       if (!target) continue;
 
@@ -295,11 +292,9 @@ export function computeBoothStockRows({
   for (const t of pendingCloudTransfers) {
     if (scopeBoothId !== 'ALL' && t.toLocationId !== scopeBoothId) continue;
     if (scopeBoothId === 'ALL' && !targetBoothIds.has(t.toLocationId)) continue;
-    const targetBooth = boothById.get(t.toLocationId);
     for (const line of t.items || []) {
       const remaining = Math.max(0, Math.round(line.qtySent - line.qtyReceived));
       if (remaining <= 0) continue;
-      if (targetBooth && !lineMatchesBooth(targetBooth, booths, line, null)) continue;
       const target = resolveRow(line, true);
       if (target) {
         target.inTransitQty += remaining;
@@ -323,10 +318,9 @@ export function computeBoothStockRows({
       const totalIn = totalPerBoothRow.get(key) || 0;
       const latestOp = latestPerBoothRow.get(key);
       const hasBoothPresence = totalIn > 0 || latestOp !== undefined;
-      const isAllowedInBooth = lineMatchesBooth(b, booths, { itemId: row.id, namaBarang: row.namaBarang }, null);
       const inScope = targetBoothIds.has(b.id);
 
-      if (!hasBoothPresence || !isAllowedInBooth) {
+      if (!hasBoothPresence) {
         continue;
       }
 

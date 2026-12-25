@@ -2956,9 +2956,18 @@ function AppStoreCore({
         userProfile.isActive &&
         userProfile.role !== 'PENDING'
       ) {
-        const tokoLoc = cloudLocations.find((l) => l.type === 'TOKO');
+        const tokoLoc: WarehouseLocation = cloudLocations.find((l) => l.type === 'TOKO') || {
+          id: DEFAULT_TOKO_ID,
+          code: 'GDG-TOKO',
+          name: 'Storage Toko',
+          type: 'TOKO',
+          address: 'Gudang Storage Toko',
+          isActive: true,
+          orgScope: 'kartustok-internal',
+          createdByUid: userProfile.uid,
+        };
         const targetBooth = cloudLocations.find((l) => l.id === payload.targetBoothId);
-        if (tokoLoc && targetBooth) {
+        if (targetBooth) {
           void dispatchBypassTokoToBooth(userProfile, {
             tokoLocation: tokoLoc,
             targetBooth,
@@ -2980,10 +2989,18 @@ function AppStoreCore({
                     : rec
                 )
               );
+              setCloudSyncError(null);
             })
             .catch((err) => {
               console.error('Bypass transfer sync warning:', err);
+              setCloudSyncError(
+                `Bypass ke ${targetBooth.name} gagal tersinkron ke cloud (${formatCloudErrorMessage(err)}).`
+              );
             });
+        } else {
+          setCloudSyncError(
+            `Lokasi booth tujuan (${payload.targetBoothName || payload.targetBoothId}) tidak ditemukan di cloud. Coba muat ulang halaman.`
+          );
         }
       }
 
@@ -4591,9 +4608,22 @@ function AppStoreCore({
     const confirmedOutIds = new Set(
       boothReceipts.map((r) => r.linkedOutboundId).filter((v): v is string => Boolean(v))
     );
-    return outbounds.filter(
-      (o) => Boolean(o.bypassToBooth) && !confirmedOutIds.has(o.id)
+    const confirmedDocNos = new Set(
+      boothReceipts
+        .map((r) => (r.referenceNo || '').trim().toUpperCase())
+        .filter(Boolean)
     );
+    return outbounds.filter((o) => {
+      if (!o.bypassToBooth) return false;
+      if (confirmedOutIds.has(o.id)) return false;
+      if (
+        o.transferDocNumber &&
+        confirmedDocNos.has(o.transferDocNumber.trim().toUpperCase())
+      ) {
+        return false;
+      }
+      return true;
+    });
   }, [outbounds, boothReceipts]);
 
   const pendingCloudTransfersToBooth = useMemo(() => {
@@ -5584,7 +5614,7 @@ function AppStoreCore({
       }
 
       const boothRec: BoothReceiptRecord = {
-        id: `brcp-trf-${Date.now()}`,
+        id: `brcp-trf-${transfer.id}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         referenceNo: transfer.docNumber,
         boothId: transfer.toLocationId,
         boothName: transfer.toLocationName,

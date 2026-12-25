@@ -439,7 +439,17 @@ export const StorageBoothPanel: React.FC<StorageBoothPanelProps> = ({
     }
     return result;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [booths, catalogOptions, receipts, opnameSessions, dashboardSalesByItemId, salesRecords]);
+  }, [
+    booths,
+    catalogOptions,
+    receipts,
+    opnameSessions,
+    dashboardSalesByItemId,
+    salesRecords,
+    pendingOutboundsToBooth,
+    pendingBoothShipments,
+    pendingCloudTransfers,
+  ]);
 
   const allowedBoothIds = useMemo(() => new Set(booths.map((b) => b.id)), [booths]);
 
