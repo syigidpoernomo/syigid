@@ -431,7 +431,7 @@ export const RoleModePanel: React.FC<RoleModePanelProps> = ({
                 }
                 className="px-2.5 py-1.5 text-xs bg-white border border-blue-300 rounded-lg text-slate-800 font-medium"
               >
-                <option value="">Mode Penuh (Admin / Utama)</option>
+                <option value="">Mode Penuh (Semua Akses)</option>
                 {!draftRoleConfigs.STAFF_BOOTH?.isDeleted && (
                   <option value="STAFF_BOOTH">
                     Pratinjau: {roleLabels.STAFF_BOOTH} (Per Booth)

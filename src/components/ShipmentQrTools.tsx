@@ -702,10 +702,30 @@ export const ShipmentQrLabelModal: React.FC<ShipmentQrLabelModalProps> = ({
       return;
     }
 
+    const escapeHtml = (value: string) =>
+      value
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    const safeResi = escapeHtml(shipment.resi || '');
+    const safeCourier = escapeHtml(shipment.courierName || '');
+    const safeVehicle =
+      shipment.vehicleLabel && shipment.vehicleLabel !== '-'
+        ? ` (${escapeHtml(shipment.vehicleLabel)})`
+        : '';
+    const safeOrigin = escapeHtml(shipment.origin.name || '');
+    const safeDest = escapeHtml(shipment.destination.name || '');
+    const safeQrSrc = qrDataUrl.startsWith('data:image/') ? qrDataUrl : '';
+
     const itemsHtml =
       shipment.itemsSummary.length > 0
         ? shipment.itemsSummary
-            .map((i) => `<li>${i.namaBarang} — <strong>${i.qty} pcs</strong></li>`)
+            .map(
+              (i) =>
+                `<li>${escapeHtml(i.namaBarang || '')} — <strong>${Math.max(0, Math.round(Number(i.qty) || 0))} pcs</strong></li>`
+            )
             .join('')
         : '<li>Muatan umum</li>';
 
@@ -714,7 +734,7 @@ export const ShipmentQrLabelModal: React.FC<ShipmentQrLabelModalProps> = ({
 <html>
 <head>
   <meta charset="utf-8" />
-  <title>Label QR ${shipment.resi}</title>
+  <title>Label QR ${safeResi}</title>
   <style>
     body { font-family: system-ui, -apple-system, sans-serif; color: #0f172a; margin: 24px; }
     .card { border: 1.5px solid #0f172a; border-radius: 10px; padding: 20px; max-width: 420px; }
@@ -732,22 +752,20 @@ export const ShipmentQrLabelModal: React.FC<ShipmentQrLabelModalProps> = ({
     <div class="head">
       <div>
         <div style="font-size:11px;color:#64748b;">RESI PENGIRIMAN</div>
-        <div class="resi">${shipment.resi}</div>
+        <div class="resi">${safeResi}</div>
       </div>
       <div style="font-size:11px;font-family:monospace;color:#475569;">${new Date(
         shipment.createdAt
       ).toLocaleDateString('id-ID')}</div>
     </div>
     <div class="qr-wrap">
-      <img src="${qrDataUrl}" alt="QR ${shipment.resi}" />
+      ${safeQrSrc ? `<img src="${safeQrSrc}" alt="QR ${safeResi}" />` : ''}
     </div>
     <div class="meta">
-      <div><strong>Transporter:</strong> ${shipment.courierName}${
-        shipment.vehicleLabel && shipment.vehicleLabel !== '-' ? ` (${shipment.vehicleLabel})` : ''
-      }</div>
-      <div><strong>Asal:</strong> ${shipment.origin.name}</div>
-      <div><strong>Tujuan:</strong> ${shipment.destination.name}</div>
-      ${km !== undefined ? `<div><strong>Jarak:</strong> ${formatKm(km)} km</div>` : ''}
+      <div><strong>Transporter:</strong> ${safeCourier}${safeVehicle}</div>
+      <div><strong>Asal:</strong> ${safeOrigin}</div>
+      <div><strong>Tujuan:</strong> ${safeDest}</div>
+      ${km !== undefined ? `<div><strong>Jarak:</strong> ${escapeHtml(formatKm(km))} km</div>` : ''}
       <div style="margin-top:8px;"><strong>Muatan:</strong></div>
       <ul>${itemsHtml}</ul>
     </div>

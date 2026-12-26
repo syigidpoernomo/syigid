@@ -954,6 +954,11 @@ export const RouteReportModal: React.FC<RouteReportModalProps> = ({
     setTimeout(() => {
       iframe.contentWindow?.focus();
       iframe.contentWindow?.print();
+      setTimeout(() => {
+        if (document.body.contains(iframe)) {
+          document.body.removeChild(iframe);
+        }
+      }, 1500);
     }, 250);
   };
 

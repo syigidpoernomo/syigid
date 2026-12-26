@@ -2873,7 +2873,7 @@ function AppStoreCore({
           progressPercent: 90,
           trackingMode: 'IDLE',
           origin: {
-            name: 'Storage Toko (Gudang Utama)',
+            name: 'Storage Toko',
             address: 'Penyerahan langsung tanpa Menu Pengiriman',
             lat: 0,
             lng: 0,
@@ -2955,6 +2955,9 @@ function AppStoreCore({
         if (isLegacyStore && userProfile && userProfile.isActive && userProfile.role !== 'PENDING') {
           void createAndArriveDirectTokoShipment(userProfile, directShipment).catch((err) => {
             console.error('Cloud direct handoff shipment sync error:', err);
+            setCloudSyncError(
+              `Pengiriman langsung ke Storage Event belum tersinkron ke cloud (${formatCloudErrorMessage(err, userProfile.role)}).`
+            );
           });
         }
       }
@@ -3101,7 +3104,7 @@ function AppStoreCore({
             progressPercent: 90,
             trackingMode: 'IDLE',
             origin: {
-              name: 'Storage Toko (Gudang Utama)',
+              name: 'Storage Toko',
               address: 'Penyerahan langsung tanpa Menu Pengiriman',
               lat: 0,
               lng: 0,
@@ -3216,7 +3219,7 @@ function AppStoreCore({
         const tokoLoc: WarehouseLocation = cloudLocations.find((l) => l.type === 'TOKO') || {
           id: DEFAULT_TOKO_ID,
           code: 'GDG-TOKO',
-          name: 'Storage Toko (Gudang Utama)',
+          name: 'Storage Toko',
           type: 'TOKO',
           address: 'Gudang Storage Toko',
           isActive: true,

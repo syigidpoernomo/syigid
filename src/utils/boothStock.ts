@@ -293,7 +293,9 @@ export function computeBoothStockRows({
     if (scopeBoothId !== 'ALL' && t.toLocationId !== scopeBoothId) continue;
     if (scopeBoothId === 'ALL' && !targetBoothIds.has(t.toLocationId)) continue;
     for (const line of t.items || []) {
-      const remaining = Math.max(0, Math.round(line.qtySent - line.qtyReceived));
+      const sent = Number(line.qtySent) || 0;
+      const received = Number(line.qtyReceived) || 0;
+      const remaining = Math.max(0, Math.round(sent - received));
       if (remaining <= 0) continue;
       const target = resolveRow(line, true);
       if (target) {

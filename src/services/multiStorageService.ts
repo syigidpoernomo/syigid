@@ -2669,21 +2669,31 @@ export async function dispatchEventToBoothTransfer(
   }
 
   // Ensure Storage Event location exists in /locations
+  const eventLocPath = `locations/${payload.eventLocation.id}`;
   const eventLocRef = doc(db, 'locations', payload.eventLocation.id);
-  const eventLocSnap = await getDoc(eventLocRef);
+  let eventLocSnap;
+  try {
+    eventLocSnap = await getDoc(eventLocRef);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, eventLocPath);
+  }
   if (!eventLocSnap.exists()) {
-    await setDoc(eventLocRef, {
-      id: payload.eventLocation.id,
-      code: clampString(payload.eventLocation.code, 32, 'GDG-EVENT'),
-      name: clampString(payload.eventLocation.name, 120, 'Storage Event'),
-      type: 'EVENT',
-      address: clampString(payload.eventLocation.address, 240, 'Lokasi Storage Event'),
-      isActive: true,
-      orgScope: ORG_SCOPE,
-      createdByUid: profile.uid,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
+    try {
+      await setDoc(eventLocRef, {
+        id: payload.eventLocation.id,
+        code: clampString(payload.eventLocation.code, 32, 'GDG-EVENT'),
+        name: clampString(payload.eventLocation.name, 120, 'Storage Event'),
+        type: 'EVENT',
+        address: clampString(payload.eventLocation.address, 240, 'Lokasi Storage Event'),
+        isActive: true,
+        orgScope: ORG_SCOPE,
+        createdByUid: profile.uid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, eventLocPath);
+    }
   }
 
   const dispatchItems: Array<{ product: MasterProduct; qtySent: number; note?: string }> = [];
@@ -2696,54 +2706,77 @@ export async function dispatchEventToBoothTransfer(
     const plu = clampString(line.plu, 64);
 
     // 1. Ensure product exists in /products
+    const prodPath = `products/${productId}`;
     const prodRef = doc(db, 'products', productId);
-    const prodSnap = await getDoc(prodRef);
+    let prodSnap;
+    try {
+      prodSnap = await getDoc(prodRef);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.GET, prodPath);
+    }
     if (!prodSnap.exists()) {
-      await setDoc(prodRef, {
-        id: productId,
-        barcode,
-        plu,
-        namaBarang,
-        unit: 'pcs',
-        isActive: true,
-        orgScope: ORG_SCOPE,
-        createdByUid: profile.uid,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+      try {
+        await setDoc(prodRef, {
+          id: productId,
+          barcode,
+          plu,
+          namaBarang,
+          unit: 'pcs',
+          isActive: true,
+          orgScope: ORG_SCOPE,
+          createdByUid: profile.uid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, prodPath);
+      }
     }
 
     // 2. Ensure Storage Event balance reflects computed Event stock before atomic deduction
     const eventBalId = toSafeId(`${payload.eventLocation.id}__${productId}`, 120);
+    const eventBalPath = `inventoryBalances/${eventBalId}`;
     const eventBalRef = doc(db, 'inventoryBalances', eventBalId);
-    const eventBalSnap = await getDoc(eventBalRef);
+    let eventBalSnap;
+    try {
+      eventBalSnap = await getDoc(eventBalRef);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.GET, eventBalPath);
+    }
     const prevEventPhys = eventBalSnap.exists() ? Number(eventBalSnap.data().physicalQty) || 0 : 0;
     if (prevEventPhys < cleanQty) {
-      const seededPhys = Math.max(
-        cleanQty,
-        Math.round(line.eventAvailableBeforeSend || cleanQty)
-      );
+      const rawAvail = Number(line.eventAvailableBeforeSend);
+      const safeAvail = Number.isFinite(rawAvail) ? rawAvail : cleanQty;
+      const seededPhys = Math.max(cleanQty, Math.round(safeAvail));
       if (eventBalSnap.exists()) {
-        await updateDoc(eventBalRef, {
-          physicalQty: seededPhys,
-          updatedByUid: profile.uid,
-          updatedAt: serverTimestamp(),
-        });
+        try {
+          await updateDoc(eventBalRef, {
+            physicalQty: seededPhys,
+            updatedByUid: profile.uid,
+            updatedAt: serverTimestamp(),
+          });
+        } catch (err) {
+          handleFirestoreError(err, OperationType.UPDATE, eventBalPath);
+        }
       } else {
-        await setDoc(eventBalRef, {
-          id: eventBalId,
-          locationId: payload.eventLocation.id,
-          locationType: 'EVENT',
-          productId,
-          plu,
-          barcode,
-          namaBarang,
-          physicalQty: seededPhys,
-          inTransitQty: 0,
-          orgScope: ORG_SCOPE,
-          updatedByUid: profile.uid,
-          updatedAt: serverTimestamp(),
-        });
+        try {
+          await setDoc(eventBalRef, {
+            id: eventBalId,
+            locationId: payload.eventLocation.id,
+            locationType: 'EVENT',
+            productId,
+            plu,
+            barcode,
+            namaBarang,
+            physicalQty: seededPhys,
+            inTransitQty: 0,
+            orgScope: ORG_SCOPE,
+            updatedByUid: profile.uid,
+            updatedAt: serverTimestamp(),
+          });
+        } catch (err) {
+          handleFirestoreError(err, OperationType.CREATE, eventBalPath);
+        }
       }
     }
 
