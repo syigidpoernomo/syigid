@@ -2254,52 +2254,112 @@ export async function dispatchBypassTokoToBooth(
   const barcode = clampString(payload.stockItem.barcode, 64);
   const plu = clampString(payload.stockItem.plu, 64);
 
+  // 0. Ensure origin Storage Toko location exists in /locations (rules require it)
+  const tokoLocPath = `locations/${payload.tokoLocation.id}`;
+  const tokoLocRef = doc(db, 'locations', payload.tokoLocation.id);
+  let tokoLocSnap;
+  try {
+    tokoLocSnap = await getDoc(tokoLocRef);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, tokoLocPath);
+  }
+  if (!tokoLocSnap.exists()) {
+    if (profile.role === 'SUPER_ADMIN') {
+      try {
+        await setDoc(tokoLocRef, {
+          id: payload.tokoLocation.id,
+          code: clampString(payload.tokoLocation.code, 32, 'TOKO'),
+          name: clampString(payload.tokoLocation.name, 120, 'Storage Toko'),
+          type: 'TOKO',
+          address: clampString(payload.tokoLocation.address, 240, 'Storage Suplai Toko'),
+          isActive: true,
+          orgScope: ORG_SCOPE,
+          createdByUid: profile.uid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, tokoLocPath);
+      }
+    } else {
+      throw new Error(
+        `Lokasi asal "${payload.tokoLocation.name}" (${payload.tokoLocation.id}) belum terdaftar di database cloud. Minta PIC Event / Admin untuk menginisialisasi lokasi gudang.`
+      );
+    }
+  }
+
   // 1. Ensure product exists in /products
+  const prodPath = `products/${productId}`;
   const prodRef = doc(db, 'products', productId);
-  const prodSnap = await getDoc(prodRef);
+  let prodSnap;
+  try {
+    prodSnap = await getDoc(prodRef);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, prodPath);
+  }
   if (!prodSnap.exists()) {
-    await setDoc(prodRef, {
-      id: productId,
-      barcode,
-      plu,
-      namaBarang,
-      unit: 'pcs',
-      isActive: true,
-      orgScope: ORG_SCOPE,
-      createdByUid: profile.uid,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
+    try {
+      await setDoc(prodRef, {
+        id: productId,
+        barcode,
+        plu,
+        namaBarang,
+        unit: 'pcs',
+        isActive: true,
+        orgScope: ORG_SCOPE,
+        createdByUid: profile.uid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, prodPath);
+    }
   }
 
   // 2. Ensure Storage Toko has enough physical balance (seed from Dashboard stock if needed)
   const tokoBalId = toSafeId(`${payload.tokoLocation.id}__${productId}`, 120);
+  const tokoBalPath = `inventoryBalances/${tokoBalId}`;
   const tokoBalRef = doc(db, 'inventoryBalances', tokoBalId);
-  const tokoBalSnap = await getDoc(tokoBalRef);
+  let tokoBalSnap;
+  try {
+    tokoBalSnap = await getDoc(tokoBalRef);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, tokoBalPath);
+  }
   const currentTokoPhys = tokoBalSnap.exists() ? Number(tokoBalSnap.data().physicalQty) || 0 : 0;
   if (currentTokoPhys < cleanQty) {
-    const seededPhys = Math.max(cleanQty, Math.round(payload.stockItem.sisaAvailableBeforeOut || cleanQty));
+    const rawAvail = Number(payload.stockItem.sisaAvailableBeforeOut);
+    const safeAvail = Number.isFinite(rawAvail) ? rawAvail : cleanQty;
+    const seededPhys = Math.max(cleanQty, Math.round(safeAvail));
     if (tokoBalSnap.exists()) {
-      await updateDoc(tokoBalRef, {
-        physicalQty: seededPhys,
-        updatedByUid: profile.uid,
-        updatedAt: serverTimestamp(),
-      });
+      try {
+        await updateDoc(tokoBalRef, {
+          physicalQty: seededPhys,
+          updatedByUid: profile.uid,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, tokoBalPath);
+      }
     } else {
-      await setDoc(tokoBalRef, {
-        id: tokoBalId,
-        locationId: payload.tokoLocation.id,
-        locationType: payload.tokoLocation.type,
-        productId,
-        plu,
-        barcode,
-        namaBarang,
-        physicalQty: seededPhys,
-        inTransitQty: 0,
-        orgScope: ORG_SCOPE,
-        updatedByUid: profile.uid,
-        updatedAt: serverTimestamp(),
-      });
+      try {
+        await setDoc(tokoBalRef, {
+          id: tokoBalId,
+          locationId: payload.tokoLocation.id,
+          locationType: payload.tokoLocation.type,
+          productId,
+          plu,
+          barcode,
+          namaBarang,
+          physicalQty: seededPhys,
+          inTransitQty: 0,
+          orgScope: ORG_SCOPE,
+          updatedByUid: profile.uid,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, tokoBalPath);
+      }
     }
   }
 
@@ -2391,22 +2451,55 @@ export async function dispatchBulkBypassTokoToBooth(
       );
       prev.recordIds.push(line.recordId);
     } else {
+      const rawBefore = Number(line.stockItem.sisaAvailableBeforeOut);
+      const safeBefore = Number.isFinite(rawBefore) ? rawBefore : line.qty;
       aggregatedByProduct.set(productId, {
         productId,
         barcode: clampString(line.stockItem.barcode, 64),
         plu: clampString(line.stockItem.plu, 64),
         namaBarang: clampString(line.stockItem.namaBarang, 200, 'ITEM'),
         totalQty: line.qty,
-        seededBeforeOut: Math.max(
-          line.qty,
-          Math.round(line.stockItem.sisaAvailableBeforeOut || line.qty)
-        ),
+        seededBeforeOut: Math.max(line.qty, Math.round(safeBefore)),
         recordIds: [line.recordId],
       });
     }
   }
 
   const uniqueEntries = Array.from(aggregatedByProduct.values());
+
+  // 0. Ensure origin Storage Toko location exists in /locations
+  const tokoLocPath = `locations/${payload.tokoLocation.id}`;
+  const tokoLocRef = doc(db, 'locations', payload.tokoLocation.id);
+  let tokoLocSnap;
+  try {
+    tokoLocSnap = await getDoc(tokoLocRef);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, tokoLocPath);
+  }
+  if (!tokoLocSnap.exists()) {
+    if (profile.role === 'SUPER_ADMIN') {
+      try {
+        await setDoc(tokoLocRef, {
+          id: payload.tokoLocation.id,
+          code: clampString(payload.tokoLocation.code, 32, 'TOKO'),
+          name: clampString(payload.tokoLocation.name, 120, 'Storage Toko'),
+          type: 'TOKO',
+          address: clampString(payload.tokoLocation.address, 240, 'Storage Suplai Toko'),
+          isActive: true,
+          orgScope: ORG_SCOPE,
+          createdByUid: profile.uid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, tokoLocPath);
+      }
+    } else {
+      throw new Error(
+        `Lokasi asal "${payload.tokoLocation.name}" (${payload.tokoLocation.id}) belum terdaftar di database cloud. Minta PIC Event / Admin untuk menginisialisasi lokasi gudang.`
+      );
+    }
+  }
 
   // 1. Pre-check existing products & Toko balances in parallel batches
   const prodExistence = new Map<string, boolean>();
@@ -2419,8 +2512,8 @@ export async function dispatchBulkBypassTokoToBooth(
         const tokoBalId = toSafeId(`${payload.tokoLocation.id}__${entry.productId}`, 120);
         const tokoBalRef = doc(db, 'inventoryBalances', tokoBalId);
         const [prodSnap, tokoSnap] = await Promise.all([
-          getDoc(prodRef),
-          getDoc(tokoBalRef),
+          getDoc(prodRef).catch((err) => handleFirestoreError(err, OperationType.GET, `products/${entry.productId}`)),
+          getDoc(tokoBalRef).catch((err) => handleFirestoreError(err, OperationType.GET, `inventoryBalances/${tokoBalId}`)),
         ]);
         prodExistence.set(entry.productId, prodSnap.exists());
         tokoBalMap.set(entry.productId, {
@@ -2490,7 +2583,11 @@ export async function dispatchBulkBypassTokoToBooth(
   for (const opChunk of chunkArray(batchOps, 350)) {
     const batch = writeBatch(db);
     for (const apply of opChunk) apply(batch);
-    await batch.commit();
+    try {
+      await batch.commit();
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `products+inventoryBalances/${payload.tokoLocation.id}`);
+    }
   }
 
   // 3. Dispatch consolidated TOKO_TO_BOOTH transfer documents (100 SKUs per transaction)

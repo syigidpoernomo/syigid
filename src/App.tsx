@@ -328,17 +328,23 @@ const SHIPMENT_STATUS_RANK: Record<CourierShipment['status'], number> = {
 function parseRawCloudError(err: unknown): {
   rawMessage: string;
   emailVerified?: boolean | null;
+  path?: string | null;
+  operationType?: string | null;
 } {
   const msg = err instanceof Error ? err.message : String(err || '');
   if (msg.trim().startsWith('{')) {
     try {
       const parsed = JSON.parse(msg) as {
         error?: unknown;
+        path?: string | null;
+        operationType?: string | null;
         authInfo?: { emailVerified?: boolean | null };
       };
       return {
         rawMessage: typeof parsed.error === 'string' ? parsed.error : msg,
         emailVerified: parsed.authInfo?.emailVerified,
+        path: parsed.path || null,
+        operationType: parsed.operationType || null,
       };
     } catch {
       return { rawMessage: msg };
@@ -360,8 +366,8 @@ function isTransientCloudError(err: unknown): boolean {
   );
 }
 
-function formatCloudErrorMessage(err: unknown): string {
-  const { rawMessage, emailVerified } = parseRawCloudError(err);
+function formatCloudErrorMessage(err: unknown, userRole?: string | null): string {
+  const { rawMessage, emailVerified, path, operationType } = parseRawCloudError(err);
   const lower = rawMessage.toLowerCase();
 
   if (lower.includes('auth_required') || lower.includes('unauthenticated')) {
@@ -371,7 +377,13 @@ function formatCloudErrorMessage(err: unknown): string {
     if (emailVerified === false) {
       return 'Email akun belum terverifikasi. Masuk kembali menggunakan akun Google yang terverifikasi.';
     }
-    return 'Akun ini belum memiliki izin menyimpan data tersebut. Pastikan akun aktif, role sesuai (Transporter / Admin Gudang / Event / Supervisor), atau muat ulang halaman.';
+    const diagParts: string[] = [];
+    if (userRole) diagParts.push(`Role: ${userRole}`);
+    if (operationType || path) {
+      diagParts.push(`Aksi: ${[operationType, path].filter(Boolean).join(' ')}`);
+    }
+    const diagSuffix = diagParts.length > 0 ? ` [${diagParts.join(' · ')}]` : '';
+    return `Akun ini belum memiliki izin menyimpan data tersebut. Pastikan akun aktif, role sesuai (Transporter / Admin Gudang / Event / Supervisor), atau muat ulang halaman.${diagSuffix}`;
   }
   if (
     lower.includes('offline') ||
@@ -2994,7 +3006,7 @@ function AppStoreCore({
             .catch((err) => {
               console.error('Bypass transfer sync warning:', err);
               setCloudSyncError(
-                `Bypass ke ${targetBooth.name} gagal tersinkron ke cloud (${formatCloudErrorMessage(err)}).`
+                `Bypass ke ${targetBooth.name} gagal tersinkron ke cloud (${formatCloudErrorMessage(err, userProfile.role)}).`
               );
             });
         } else {
@@ -3186,7 +3198,7 @@ function AppStoreCore({
             } catch (err) {
               console.error('Cloud direct handoff shipment sync error:', err);
               setCloudSyncError(
-                `Pengiriman massal ke Storage Event belum tersinkron penuh ke cloud (${formatCloudErrorMessage(err)}).`
+                `Pengiriman massal ke Storage Event belum tersinkron penuh ke cloud (${formatCloudErrorMessage(err, userProfile.role)}).`
               );
             }
           })();
@@ -3241,7 +3253,7 @@ function AppStoreCore({
             .catch((err) => {
               console.error('Bulk bypass transfer sync warning:', err);
               setCloudSyncError(
-                `Pengiriman massal ke ${targetBooth.name} gagal tersinkron ke cloud (${formatCloudErrorMessage(err)}).`
+                `Pengiriman massal ke ${targetBooth.name} gagal tersinkron ke cloud (${formatCloudErrorMessage(err, userProfile.role)}).`
               );
             });
         } else {
@@ -3349,7 +3361,7 @@ function AppStoreCore({
         } catch (err) {
           console.error('Cloud create shipment error:', err);
           setCloudSyncError(
-            `Data pengiriman ${shipment.resi} belum tersimpan lengkap ke cloud (${formatCloudErrorMessage(err)}).`
+            `Data pengiriman ${shipment.resi} belum tersimpan lengkap ke cloud (${formatCloudErrorMessage(err, userProfile?.role)}).`
           );
         }
       })();
@@ -3440,7 +3452,7 @@ function AppStoreCore({
           console.error('Cloud advance shipment error:', err);
           if (options?.allowManualOverride) {
             setCloudSyncError(
-              `Perubahan status manual ${sanitized.resi} belum tersimpan ke cloud (${formatCloudErrorMessage(err)}).`
+              `Perubahan status manual ${sanitized.resi} belum tersimpan ke cloud (${formatCloudErrorMessage(err, userProfile?.role)}).`
             );
           }
         });
@@ -4448,7 +4460,7 @@ function AppStoreCore({
 
   const boothsForOutbound = useMemo<WarehouseLocation[]>(
     () =>
-      allMergedBooths
+      (isScopedEventRole ? unifiedBooths : allMergedBooths)
         .filter((b) => b.isActive)
         .map((b) => ({
           id: b.id,
@@ -4461,7 +4473,7 @@ function AppStoreCore({
           orgScope: 'kartustok-internal',
           createdByUid: userProfile?.uid || 'local',
         })),
-    [allMergedBooths, userProfile?.uid]
+    [allMergedBooths, unifiedBooths, isScopedEventRole, userProfile?.uid]
   );
 
   // Unified Storage Event -> Storage Booth Transfers (Cloud authoritative + local fallback)
@@ -6719,7 +6731,7 @@ function AppStoreCore({
               <div className="mb-4 flex items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-900">
                 <div className="flex items-center gap-2">
                   <AlertTriangle className="w-4 h-4 shrink-0 text-red-600" />
-                  <span>{cloudSyncError}</span>
+                  <span className="break-words min-w-0">{cloudSyncError}</span>
                 </div>
                 <button
                   type="button"

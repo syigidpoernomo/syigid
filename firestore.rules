@@ -127,6 +127,13 @@ service cloud.firestore {
       return isUnscopedEventStaff() || (isScopedEventStaff() && locId in userDoc().assignedBoothIds);
     }
 
+    function isTokoLocationId(locId) {
+      return locId == 'gudang-toko' || (
+        exists(/databases/$(database)/documents/locations/$(locId)) &&
+        get(/databases/$(database)/documents/locations/$(locId)).data.type == 'TOKO'
+      );
+    }
+
     function isValidOrgScope(val) {
       return val is string && val == 'kartustok-internal';
     }
@@ -1348,8 +1355,8 @@ service cloud.firestore {
         (
           isSuperAdmin() ||
           isSupervisorEvent() ||
-          (isAdminToko() && (incoming().locationId == 'gudang-toko' || (incoming().locationType in ['EVENT', 'BOOTH'] && incoming().physicalQty == 0))) ||
-          (isStaffEvent() && (incoming().locationType == 'EVENT' || incoming().locationId == 'gudang-toko' || (incoming().locationType == 'BOOTH' && incoming().physicalQty == 0))) ||
+          (isAdminToko() && (isTokoLocationId(incoming().locationId) || (incoming().locationType in ['EVENT', 'BOOTH'] && incoming().physicalQty == 0))) ||
+          (isStaffEvent() && (incoming().locationType == 'EVENT' || isTokoLocationId(incoming().locationId) || (incoming().locationType == 'BOOTH' && incoming().physicalQty == 0))) ||
           (isStaffBooth() && (isAssignedBooth(incoming().locationId) || (incoming().locationType == 'EVENT' && incoming().physicalQty == 0)))
         );
 
@@ -1369,12 +1376,12 @@ service cloud.firestore {
           isSuperAdmin() ||
           isSupervisorEvent() ||
           (isAdminToko() && (
-            existing().locationId == 'gudang-toko' ||
+            isTokoLocationId(existing().locationId) ||
             (existing().locationType in ['EVENT', 'BOOTH'] && incoming().physicalQty == existing().physicalQty && incoming().inTransitQty >= existing().inTransitQty)
           )) ||
           (isStaffEvent() && (
             existing().locationType == 'EVENT' ||
-            existing().locationId == 'gudang-toko' ||
+            isTokoLocationId(existing().locationId) ||
             (existing().locationType == 'BOOTH' && incoming().physicalQty == existing().physicalQty && incoming().inTransitQty >= existing().inTransitQty)
           )) ||
           (isStaffBooth() && (
@@ -1423,11 +1430,11 @@ service cloud.firestore {
         exists(/databases/$(database)/documents/locations/$(incoming().toLocationId)) &&
         (
           (incoming().flowType == 'TOKO_TO_EVENT' &&
-            incoming().fromLocationId == 'gudang-toko' &&
+            isTokoLocationId(incoming().fromLocationId) &&
             get(/databases/$(database)/documents/locations/$(incoming().toLocationId)).data.type == 'EVENT' &&
             (isSuperAdmin() || isAdminToko())) ||
           (incoming().flowType == 'TOKO_TO_BOOTH' &&
-            incoming().fromLocationId == 'gudang-toko' &&
+            isTokoLocationId(incoming().fromLocationId) &&
             get(/databases/$(database)/documents/locations/$(incoming().toLocationId)).data.type == 'BOOTH' &&
             get(/databases/$(database)/documents/locations/$(incoming().toLocationId)).data.isActive == true &&
             (isSuperAdmin() || isAdminToko() || isSupervisorEvent() || canEventStaffAccessBooth(incoming().toLocationId))) ||
@@ -1442,7 +1449,7 @@ service cloud.firestore {
             (isSuperAdmin() || isSupervisorEvent() || canEventStaffAccessBooth(incoming().fromLocationId) || isAssignedBooth(incoming().fromLocationId))) ||
           (incoming().flowType == 'EVENT_TO_TOKO' &&
             get(/databases/$(database)/documents/locations/$(incoming().fromLocationId)).data.type == 'EVENT' &&
-            incoming().toLocationId == 'gudang-toko' &&
+            isTokoLocationId(incoming().toLocationId) &&
             (isSuperAdmin() || isSupervisorEvent() || isStaffEvent()))
         );
 
