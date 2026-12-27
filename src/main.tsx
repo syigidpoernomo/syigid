@@ -23,6 +23,21 @@ console.error = (...args: unknown[]) => {
   }
 };
 
+// Automatically recover once when a newly deployed version replaces lazy-loaded JS chunk hashes
+window.addEventListener('vite:preloadError', (event) => {
+  const key = 'eventapps_chunk_reload_at';
+  try {
+    const last = Number(sessionStorage.getItem(key) || '0');
+    if (Date.now() - last > 15000) {
+      event.preventDefault();
+      sessionStorage.setItem(key, String(Date.now()));
+      window.location.reload();
+    }
+  } catch {
+    // Ignore storage errors and let ErrorBoundary show the reload button
+  }
+});
+
 createRoot(document.getElementById('root')!).render(
   <ErrorBoundary>
     <App />
