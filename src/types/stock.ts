@@ -289,6 +289,23 @@ export interface BoothReceiptLine {
   note?: string;
 }
 
+export interface BoothReceiptCorrectionEntry {
+  id: string;
+  correctedAt: string; // ISO
+  correctedByName: string;
+  correctedByRole: string;
+  reason: string;
+  beforeTotalQty: number;
+  afterTotalQty: number;
+  syncedOriginOut?: boolean;
+  changes: Array<{
+    itemId: string;
+    namaBarang: string;
+    beforeQty: number;
+    afterQty: number;
+  }>;
+}
+
 export interface BoothReceiptRecord {
   id: string;
   referenceNo: string;
@@ -308,6 +325,8 @@ export interface BoothReceiptRecord {
   items: BoothReceiptLine[];
   totalReceivedQty: number;
   signatures?: HandoverSignatures;
+  lastCorrectedAt?: string;
+  correctionHistory?: BoothReceiptCorrectionEntry[];
 }
 
 export type JastiperKeepStatus = 'ACTIVE' | 'SOLD' | 'CANCELLED';

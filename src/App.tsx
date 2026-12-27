@@ -219,8 +219,10 @@ import {
   subscribeRecentAuditLogs,
   updateLocationDetails,
   upsertBoothLocation,
+  recordBoothCorrectionAuditLog,
   whitewashCloudEventData,
 } from './services/multiStorageService';
+import type { BoothReceiptCorrectionSubmitPayload } from './components/BoothReceiptCorrectionModal';
 import {
   hashOpsPayload,
   hashStockItem,
@@ -2245,6 +2247,18 @@ function AppStoreCore({
   const canConfirmEventReceipt = !activeRolePerms || activeRolePerms.confirmEventReceipt;
   const canConfirmBoothReceipt = !activeRolePerms || activeRolePerms.confirmBoothReceipt;
   const canManageBoothSkus = !activeRolePerms || activeRolePerms.manageBoothSkus;
+
+  const canCorrectBooth = Boolean(
+    firebaseUser &&
+      userProfile &&
+      userProfile.isActive &&
+      (userProfile.role === 'SUPER_ADMIN' ||
+        userProfile.role === 'SUPERVISOR_EVENT' ||
+        userProfile.role === 'ADMIN_GUDANG_TOKO') &&
+      (effectiveRole === 'SUPER_ADMIN' ||
+        effectiveRole === 'SUPERVISOR_EVENT' ||
+        effectiveRole === 'ADMIN_GUDANG_TOKO')
+  );
 
   const canAccessStoreAuthorized = Boolean(
     firebaseUser &&
@@ -5664,6 +5678,222 @@ function AppStoreCore({
     [boothReceipts, requestAuthority]
   );
 
+  const handleCorrectBoothReceipt = useCallback(
+    async (payload: BoothReceiptCorrectionSubmitPayload) => {
+      if (
+        !canCorrectBooth ||
+        !userProfile ||
+        !userProfile.isActive ||
+        !(
+          userProfile.role === 'SUPER_ADMIN' ||
+          userProfile.role === 'SUPERVISOR_EVENT' ||
+          userProfile.role === 'ADMIN_GUDANG_TOKO'
+        )
+      ) {
+        throw new Error(
+          'Akses ditolak. Koreksi Booth hanya dapat dilakukan oleh Developer, Admin PIC Event, atau PIC Storage Toko.'
+        );
+      }
+
+      const target = boothReceipts.find((r) => r.id === payload.receiptId);
+      if (!target) {
+        throw new Error('Data penerimaan Booth tidak ditemukan.');
+      }
+
+      const cleanReason = payload.reason.trim();
+      if (cleanReason.length < 3) {
+        throw new Error('Isi alasan koreksi minimal 3 karakter.');
+      }
+
+      const nowIso = new Date().toISOString();
+      const actorName = userProfile.displayName || 'Petugas';
+      const actorRoleLabel = ROLE_LABELS[userProfile.role] || userProfile.role;
+
+      const updatedItems = (target.items || []).map((line, idx) => {
+        const before = Math.max(0, Math.round(Number(line.qtyReceived) || 0));
+        const nextVal = payload.updatedQtyByIndex[idx];
+        const after =
+          typeof nextVal === 'number' && Number.isFinite(nextVal)
+            ? Math.max(0, Math.round(nextVal))
+            : before;
+        return { ...line, qtyReceived: after };
+      });
+
+      const changes: Array<{
+        itemId: string;
+        namaBarang: string;
+        plu: string;
+        barcode: string;
+        beforeQty: number;
+        afterQty: number;
+        delta: number;
+      }> = [];
+
+      (target.items || []).forEach((line, idx) => {
+        const before = Math.max(0, Math.round(Number(line.qtyReceived) || 0));
+        const after = updatedItems[idx].qtyReceived;
+        if (after !== before) {
+          changes.push({
+            itemId: line.itemId,
+            namaBarang: line.namaBarang,
+            plu: line.plu,
+            barcode: line.barcode,
+            beforeQty: before,
+            afterQty: after,
+            delta: after - before,
+          });
+        }
+      });
+
+      if (changes.length === 0) {
+        throw new Error('Belum ada perubahan qty untuk disimpan.');
+      }
+
+      const beforeTotalQty = (target.items || []).reduce(
+        (sum, l) => sum + Math.max(0, Math.round(Number(l.qtyReceived) || 0)),
+        0
+      );
+      const afterTotalQty = updatedItems.reduce((sum, l) => sum + l.qtyReceived, 0);
+
+      // Optionally sync linked Barang Keluar (OUT) & Dashboard stock OUT totals
+      let didSyncOriginOut = false;
+      if (payload.syncOriginOut && target.sourceType === 'STORAGE_TOKO') {
+        const norm = (v?: string) => (v || '').trim().toUpperCase();
+        const linkedOutbounds = outbounds.filter((o) => {
+          if (target.linkedOutboundId && o.id === target.linkedOutboundId) return true;
+          if (
+            target.referenceNo &&
+            (o.referenceNo === target.referenceNo || o.transferDocNumber === target.referenceNo)
+          ) {
+            return true;
+          }
+          return false;
+        });
+
+        const outboundDeltaMap = new Map<string, number>();
+        const itemSlotDeltaMap = new Map<string, Map<string, number>>();
+
+        for (const ch of changes) {
+          const matchedOut = linkedOutbounds.find((o) => {
+            if (ch.itemId && o.itemId === ch.itemId) return true;
+            if (norm(ch.plu) && norm(o.plu) === norm(ch.plu)) return true;
+            if (norm(ch.barcode) && norm(o.barcode) === norm(ch.barcode)) return true;
+            return false;
+          });
+          if (!matchedOut) continue;
+          didSyncOriginOut = true;
+          outboundDeltaMap.set(
+            matchedOut.id,
+            (outboundDeltaMap.get(matchedOut.id) || 0) + ch.delta
+          );
+          const slotMap = itemSlotDeltaMap.get(matchedOut.itemId) || new Map<string, number>();
+          slotMap.set(
+            matchedOut.dateSlot,
+            (slotMap.get(matchedOut.dateSlot) || 0) + ch.delta
+          );
+          itemSlotDeltaMap.set(matchedOut.itemId, slotMap);
+        }
+
+        if (didSyncOriginOut) {
+          setOutbounds((prev) =>
+            prev.map((o) => {
+              const delta = outboundDeltaMap.get(o.id);
+              if (delta === undefined) return o;
+              const nextQty = Math.max(0, Math.round((Number(o.qty) || 0) + delta));
+              const corrNote = `[Koreksi ${o.qty}→${nextQty} pcs: ${cleanReason}]`;
+              return {
+                ...o,
+                qty: nextQty,
+                notes: o.notes ? `${o.notes} ${corrNote}` : corrNote,
+              };
+            })
+          );
+
+          userMutatedStockRef.current = true;
+          pendingStockPushRef.current = true;
+          setItems((prev) =>
+            prev.map((it) => {
+              const slotMap = itemSlotDeltaMap.get(it.id);
+              if (!slotMap) return it;
+              const nextOut = { ...it.out };
+              slotMap.forEach((delta, slot) => {
+                const cur = Number(nextOut[slot]) || 0;
+                nextOut[slot] = Math.max(0, Math.round(cur + delta));
+              });
+              return { ...it, out: nextOut, updatedAt: nowIso };
+            })
+          );
+        }
+      }
+
+      const historyEntry = {
+        id: `bcor-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        correctedAt: nowIso,
+        correctedByName: actorName,
+        correctedByRole: actorRoleLabel,
+        reason: cleanReason,
+        beforeTotalQty,
+        afterTotalQty,
+        syncedOriginOut: didSyncOriginOut || undefined,
+        changes: changes.map((c) => ({
+          itemId: c.itemId,
+          namaBarang: c.namaBarang,
+          beforeQty: c.beforeQty,
+          afterQty: c.afterQty,
+        })),
+      };
+
+      setBoothReceipts((prev) =>
+        prev.map((r) =>
+          r.id === target.id
+            ? {
+                ...r,
+                items: updatedItems,
+                totalReceivedQty: afterTotalQty,
+                lastCorrectedAt: nowIso,
+                correctionHistory: [historyEntry, ...(r.correctionHistory || [])].slice(0, 20),
+              }
+            : r
+        )
+      );
+
+      setLocalActivityLogs(
+        appendLocalActivityLog({
+          category: 'RECEIPT',
+          title: `Koreksi Booth ${target.referenceNo} (${beforeTotalQty} → ${afterTotalQty} pcs)`,
+          detail: `${target.boothName} · ${changes
+            .map((c) => `${c.namaBarang}: ${c.beforeQty}→${c.afterQty}`)
+            .join(', ')}${didSyncOriginOut ? ' · OUT Toko ikut disesuaikan' : ''} · Alasan: ${cleanReason}`,
+          actorName,
+          actorRole: actorRoleLabel,
+          refNo: target.referenceNo,
+        })
+      );
+
+      if (isLegacyStore) {
+        void recordBoothCorrectionAuditLog(userProfile, {
+          boothId: target.boothId,
+          boothName: target.boothName,
+          referenceNo: target.referenceNo,
+          productId: changes[0].itemId || changes[0].plu || '',
+          productName:
+            changes.length > 1
+              ? `${changes[0].namaBarang} (+${changes.length - 1} SKU)`
+              : changes[0].namaBarang,
+          deltaQty: afterTotalQty - beforeTotalQty,
+          afterQty: afterTotalQty,
+          reason: `[Koreksi Booth] ${cleanReason}${didSyncOriginOut ? ' (OUT Toko disesuaikan)' : ''}`,
+        }).catch((err) => {
+          console.error('Cloud booth correction audit log error:', err);
+          setCloudSyncError(
+            `Koreksi tersimpan lokal, namun log audit cloud gagal (${formatCloudErrorMessage(err, userProfile.role)}).`
+          );
+        });
+      }
+    },
+    [canCorrectBooth, userProfile, boothReceipts, outbounds, isLegacyStore]
+  );
+
   const handleSaveBoothOpname = useCallback((session: DailyOpnameSession) => {
     setBoothDailyOpnames((prev) => [session, ...prev]);
   }, []);
@@ -6900,6 +7130,9 @@ function AppStoreCore({
                 onConfirmPendingShipmentBooth={handleConfirmPendingShipmentBooth}
                 onConfirmCloudTransferBooth={handleConfirmCloudTransferBooth}
                 onDeleteBoothReceipt={handleDeleteBoothReceipt}
+                canCorrectBooth={canCorrectBooth}
+                outbounds={outbounds}
+                onCorrectBoothReceipt={handleCorrectBoothReceipt}
                 onSaveBoothOpname={handleSaveBoothOpname}
                 onDeleteBoothOpname={handleDeleteBoothOpname}
                 onOpenDashboard={

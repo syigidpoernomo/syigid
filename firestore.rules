@@ -1569,10 +1569,14 @@ service cloud.firestore {
         incoming().actorUid == request.auth.uid &&
         incoming().timestamp == request.time &&
         (
-          isCentralWarehouseOrSupervisor() ||
-          isAssignedBooth(incoming().locationId) ||
-          (isStaffBooth() && incoming().actionType == 'RETURN_DISPATCH' &&
-            get(/databases/$(database)/documents/locations/$(incoming().locationId)).data.type == 'EVENT')
+          (incoming().actionType == 'POST_CLOSE_CORRECTION' &&
+            (isSuperAdmin() || isSupervisorEvent() || isAdminToko())) ||
+          (incoming().actionType != 'POST_CLOSE_CORRECTION' && (
+            isCentralWarehouseOrSupervisor() ||
+            isAssignedBooth(incoming().locationId) ||
+            (isStaffBooth() && incoming().actionType == 'RETURN_DISPATCH' &&
+              get(/databases/$(database)/documents/locations/$(incoming().locationId)).data.type == 'EVENT')
+          ))
         );
 
       allow update: if false;

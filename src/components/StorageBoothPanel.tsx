@@ -23,6 +23,7 @@ import {
   ScanBarcode,
   Search,
   Settings2,
+  ShieldCheck,
   ShoppingBag,
   Store,
   Trash2,
@@ -62,6 +63,10 @@ import {
   buildBeritaAcaraFromBoothReceipt,
   type SuratJalanDocumentData,
 } from './SuratJalanModal';
+import {
+  BoothReceiptCorrectionModal,
+  type BoothReceiptCorrectionSubmitPayload,
+} from './BoothReceiptCorrectionModal';
 
 interface StorageBoothPanelProps {
   items: StockItem[];
@@ -132,6 +137,9 @@ interface StorageBoothPanelProps {
     }
   ) => Promise<void> | void;
   onDeleteBoothReceipt?: (receiptId: string) => void;
+  canCorrectBooth?: boolean;
+  outbounds?: OutboundRecord[];
+  onCorrectBoothReceipt?: (payload: BoothReceiptCorrectionSubmitPayload) => Promise<void> | void;
   onSaveBoothOpname: (session: DailyOpnameSession) => void;
   onDeleteBoothOpname: (sessionId: string) => void;
   onOpenDashboard?: () => void;
@@ -140,7 +148,7 @@ interface StorageBoothPanelProps {
   onOpenSales?: () => void;
 }
 
-type BoothSubTab = 'overview' | 'receive' | 'daily-opname';
+type BoothSubTab = 'overview' | 'receive' | 'daily-opname' | 'correction';
 type BoothFilterMode = 'all' | 'has_stock' | 'from_toko' | 'from_event' | 'in_transit' | 'empty';
 type OpnameFilterMode = 'all' | 'has_stock' | 'counted' | 'uncounted';
 
@@ -207,6 +215,9 @@ export const StorageBoothPanel: React.FC<StorageBoothPanelProps> = ({
   onConfirmPendingShipmentBooth,
   onConfirmCloudTransferBooth,
   onDeleteBoothReceipt,
+  canCorrectBooth = false,
+  outbounds = [],
+  onCorrectBoothReceipt,
   onSaveBoothOpname,
   onDeleteBoothOpname,
   onOpenDashboard,
@@ -232,6 +243,18 @@ export const StorageBoothPanel: React.FC<StorageBoothPanelProps> = ({
   const [bannerMsg, setBannerMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [busyBoothAction, setBusyBoothAction] = useState(false);
   const [baDoc, setBaDoc] = useState<SuratJalanDocumentData | null>(null);
+  const [correctionTargetReceipt, setCorrectionTargetReceipt] = useState<BoothReceiptRecord | null>(null);
+  const [correctionSearch, setCorrectionSearch] = useState('');
+  const [correctionSubmitting, setCorrectionSubmitting] = useState(false);
+
+  useEffect(() => {
+    if (!canCorrectBooth && subTab === 'correction') {
+      setSubTab('overview');
+    }
+    if (!canCorrectBooth && correctionTargetReceipt) {
+      setCorrectionTargetReceipt(null);
+    }
+  }, [canCorrectBooth, subTab, correctionTargetReceipt]);
 
   // Booth CRUD form state
   const [newBoothName, setNewBoothName] = useState('');
@@ -835,6 +858,54 @@ export const StorageBoothPanel: React.FC<StorageBoothPanelProps> = ({
       )
       .sort((a, b) => (b.receivedAt || '').localeCompare(a.receivedAt || ''));
   }, [receipts, activeBoothId, receiptHistoryFilter]);
+
+  const correctionReceipts = useMemo(() => {
+    const q = correctionSearch.trim().toLowerCase();
+    return receipts
+      .filter((r) => (activeBoothId === 'ALL' ? true : r.boothId === activeBoothId))
+      .filter((r) => {
+        if (!q) return true;
+        const bName = resolveBoothName(r.boothId, r.boothName).toLowerCase();
+        if (r.referenceNo.toLowerCase().includes(q)) return true;
+        if (bName.includes(q)) return true;
+        if ((r.sourceName || '').toLowerCase().includes(q)) return true;
+        if ((r.receivedByName || '').toLowerCase().includes(q)) return true;
+        return (r.items || []).some(
+          (l) =>
+            (l.namaBarang || '').toLowerCase().includes(q) ||
+            (l.plu || '').toLowerCase().includes(q) ||
+            (l.barcode || '').toLowerCase().includes(q)
+        );
+      })
+      .sort((a, b) => (b.receivedAt || '').localeCompare(a.receivedAt || ''));
+  }, [receipts, activeBoothId, correctionSearch, boothNameById]);
+
+  const correctionHistoryEntries = useMemo(() => {
+    const rows: Array<{
+      receipt: BoothReceiptRecord;
+      entry: NonNullable<BoothReceiptRecord['correctionHistory']>[number];
+    }> = [];
+    for (const r of receipts) {
+      if (activeBoothId !== 'ALL' && r.boothId !== activeBoothId) continue;
+      for (const entry of r.correctionHistory || []) {
+        rows.push({ receipt: r, entry });
+      }
+    }
+    return rows.sort((a, b) =>
+      (b.entry.correctedAt || '').localeCompare(a.entry.correctedAt || '')
+    );
+  }, [receipts, activeBoothId]);
+
+  const getMatchedOutboundsForReceipt = (rec: BoothReceiptRecord | null): OutboundRecord[] => {
+    if (!rec || rec.sourceType !== 'STORAGE_TOKO') return [];
+    return outbounds.filter((o) => {
+      if (rec.linkedOutboundId && o.id === rec.linkedOutboundId) return true;
+      if (rec.referenceNo && (o.referenceNo === rec.referenceNo || o.transferDocNumber === rec.referenceNo)) {
+        return true;
+      }
+      return false;
+    });
+  };
 
   const selectedReceiveBooth = useMemo(
     () => booths.find((b) => b.id === receiveBoothId) || null,
@@ -2224,6 +2295,20 @@ export const StorageBoothPanel: React.FC<StorageBoothPanelProps> = ({
             <ClipboardCheck className="w-3.5 h-3.5" />
             Stok Harian &amp; Riwayat ({boothOpnameHistory.length})
           </button>
+          {canCorrectBooth && onCorrectBoothReceipt && (
+            <button
+              type="button"
+              onClick={() => setSubTab('correction')}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                subTab === 'correction'
+                  ? 'bg-amber-600 text-white shadow-xs'
+                  : 'text-amber-900 hover:bg-amber-100/80'
+              }`}
+            >
+              <Edit3 className="w-3.5 h-3.5" />
+              Koreksi ({correctionHistoryEntries.length})
+            </button>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
@@ -3427,6 +3512,17 @@ export const StorageBoothPanel: React.FC<StorageBoothPanelProps> = ({
                         <Printer className="w-3 h-3" />
                         BA / TTD Digital
                       </button>
+                      {canCorrectBooth && onCorrectBoothReceipt && (
+                        <button
+                          type="button"
+                          onClick={() => setCorrectionTargetReceipt(rec)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-amber-900 bg-amber-50 border border-amber-200 rounded-lg hover:bg-amber-100"
+                          title="Koreksi qty penerimaan Booth (hanya Developer, Admin PIC Event & PIC Storage Toko)"
+                        >
+                          <Edit3 className="w-3 h-3" />
+                          Koreksi
+                        </button>
+                      )}
                       {onDeleteBoothReceipt && (
                         <button
                           type="button"
@@ -4468,10 +4564,198 @@ export const StorageBoothPanel: React.FC<StorageBoothPanelProps> = ({
         </div>
       )}
 
+      {/* TAB 4: KOREKSI BOOTH (Khusus Developer, Admin PIC Event & PIC Storage Toko) */}
+      {subTab === 'correction' && canCorrectBooth && onCorrectBoothReceipt && (
+        <div className="space-y-5">
+          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-amber-50/60">
+              <div className="space-y-1">
+                <div className="flex items-center gap-2">
+                  <ShieldCheck className="w-4 h-4 text-amber-700" />
+                  <h3 className="text-sm font-bold text-slate-900">
+                    Koreksi Penerimaan Barang Booth
+                  </h3>
+                </div>
+                <p className="text-xs text-slate-600">
+                  Perbaiki kesalahan input qty penerimaan Booth (mis. kirim 35 namun terpencet 36)
+                  sekaligus menyesuaikan angka Barang Keluar (OUT) Toko bila terhubung. Hanya dapat
+                  diakses oleh <strong>Developer</strong>, <strong>Admin PIC Event</strong>, dan{' '}
+                  <strong>PIC Storage Toko</strong>.
+                </p>
+              </div>
+              <div className="relative w-full sm:w-72 shrink-0">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={correctionSearch}
+                  onChange={(e) => setCorrectionSearch(e.target.value)}
+                  placeholder="Cari ref, booth, nama barang, PLU..."
+                  className="w-full pl-8 pr-3 py-2 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-amber-300"
+                />
+              </div>
+            </div>
+
+            {correctionReceipts.length === 0 ? (
+              <div className="p-8 text-center text-xs text-slate-500">
+                Belum ada catatan penerimaan Booth yang cocok untuk dikoreksi.
+              </div>
+            ) : (
+              <div className="divide-y divide-slate-200">
+                {correctionReceipts.slice(0, 40).map((rec) => {
+                  const matchedOut = getMatchedOutboundsForReceipt(rec);
+                  return (
+                    <div
+                      key={rec.id}
+                      className="px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs hover:bg-slate-50/70"
+                    >
+                      <div className="space-y-1 min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono font-bold text-slate-900">
+                            {rec.referenceNo}
+                          </span>
+                          <span className="font-mono text-slate-500">{rec.receivedDate}</span>
+                          <span className="text-slate-400">·</span>
+                          <span
+                            className={`font-semibold ${
+                              rec.sourceType === 'STORAGE_EVENT'
+                                ? 'text-emerald-800'
+                                : 'text-blue-800'
+                            }`}
+                          >
+                            {rec.sourceName} → {resolveBoothName(rec.boothId, rec.boothName)}
+                          </span>
+                          <span className="text-slate-400">·</span>
+                          <span className="font-mono font-semibold text-emerald-700">
+                            +{rec.totalReceivedQty} pcs
+                          </span>
+                          {rec.lastCorrectedAt && (
+                            <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 text-[10px] font-semibold">
+                              Pernah dikoreksi
+                            </span>
+                          )}
+                          {matchedOut.length > 0 && (
+                            <span className="px-1.5 py-0.5 rounded bg-blue-50 text-blue-800 border border-blue-200 text-[10px] font-medium">
+                              Terhubung OUT Toko
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-slate-600 break-words">
+                          {rec.items
+                            .map((l) => `${l.namaBarang} (${l.qtyReceived} pcs)`)
+                            .join(' · ')}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setCorrectionTargetReceipt(rec)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-amber-950 bg-amber-100 border border-amber-300 rounded-lg hover:bg-amber-200 self-start sm:self-center shrink-0"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                        Koreksi Qty
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* Correction Audit History */}
+          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-slate-200 flex items-center gap-2 bg-slate-50">
+              <History className="w-4 h-4 text-slate-600" />
+              <h4 className="text-xs font-bold text-slate-900">
+                Riwayat Koreksi Booth ({correctionHistoryEntries.length})
+              </h4>
+            </div>
+            {correctionHistoryEntries.length === 0 ? (
+              <div className="p-6 text-center text-xs text-slate-500">
+                Belum ada riwayat koreksi qty pada Booth.
+              </div>
+            ) : (
+              <div className="divide-y divide-slate-200">
+                {correctionHistoryEntries.slice(0, 40).map(({ receipt, entry }) => {
+                  const delta = entry.afterTotalQty - entry.beforeTotalQty;
+                  return (
+                    <div key={entry.id} className="px-5 py-3 text-xs space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono font-bold text-slate-900">
+                          {receipt.referenceNo}
+                        </span>
+                        <span className="text-slate-500">
+                          {resolveBoothName(receipt.boothId, receipt.boothName)}
+                        </span>
+                        <span className="text-slate-400">·</span>
+                        <span className="font-mono font-semibold text-slate-800">
+                          {entry.beforeTotalQty} → {entry.afterTotalQty} pcs
+                        </span>
+                        <span
+                          className={`font-mono font-bold ${
+                            delta > 0 ? 'text-emerald-700' : 'text-red-700'
+                          }`}
+                        >
+                          ({delta > 0 ? '+' : ''}
+                          {delta} pcs)
+                        </span>
+                        {entry.syncedOriginOut && (
+                          <span className="px-1.5 py-0.5 rounded bg-blue-50 text-blue-800 border border-blue-200 text-[10px] font-medium">
+                            OUT Toko disesuaikan
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-slate-700">
+                        {entry.changes
+                          .map((c) => `${c.namaBarang}: ${c.beforeQty} → ${c.afterQty} pcs`)
+                          .join(' · ')}
+                      </div>
+                      <div className="text-[11px] text-slate-500">
+                        Alasan: <span className="text-slate-700 font-medium">{entry.reason}</span>
+                        {' · '}
+                        Oleh <span className="font-medium text-slate-700">{entry.correctedByName}</span>
+                        {' '}({entry.correctedByRole}) ·{' '}
+                        {new Date(entry.correctedAt).toLocaleString('id-ID')}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
       <InputReviewModal
         review={reviewPayload}
         isSubmitting={modalSubmitting || busyBoothAction}
         onClose={() => setReviewPayload(null)}
+      />
+
+      <BoothReceiptCorrectionModal
+        receipt={canCorrectBooth ? correctionTargetReceipt : null}
+        boothDisplayName={
+          correctionTargetReceipt
+            ? resolveBoothName(correctionTargetReceipt.boothId, correctionTargetReceipt.boothName)
+            : ''
+        }
+        matchedOutbounds={getMatchedOutboundsForReceipt(correctionTargetReceipt)}
+        isSubmitting={correctionSubmitting}
+        onClose={() => setCorrectionTargetReceipt(null)}
+        onSubmit={async (payload) => {
+          if (!onCorrectBoothReceipt) return;
+          setCorrectionSubmitting(true);
+          try {
+            await onCorrectBoothReceipt(payload);
+            setCorrectionTargetReceipt(null);
+            setBannerMsg({
+              type: 'ok',
+              text: payload.syncOriginOut
+                ? 'Koreksi qty Booth & penyesuaian OUT Dashboard/Toko berhasil disimpan.'
+                : 'Koreksi qty penerimaan Booth berhasil disimpan & tercatat di riwayat.',
+            });
+          } finally {
+            setCorrectionSubmitting(false);
+          }
+        }}
       />
 
       <SuratJalanModal data={baDoc} onClose={() => setBaDoc(null)} />

@@ -3975,4 +3975,46 @@ export async function whitewashCloudEventData(
   };
 }
 
-
+/**
+ * Append-only audit log for Booth receipt quantity corrections.
+ * Restricted strictly to SUPER_ADMIN, SUPERVISOR_EVENT, and ADMIN_GUDANG_TOKO by Firestore rules.
+ */
+export async function recordBoothCorrectionAuditLog(
+  profile: UserProfile,
+  payload: {
+    boothId: string;
+    boothName: string;
+    referenceNo: string;
+    productId: string;
+    productName: string;
+    deltaQty: number;
+    afterQty: number;
+    reason: string;
+  }
+): Promise<void> {
+  const logId = toSafeId(`log-bcor-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, 100);
+  const path = `auditLogs/${logId}`;
+  try {
+    await setDoc(doc(db, 'auditLogs', logId), {
+      id: logId,
+      actionType: 'POST_CLOSE_CORRECTION',
+      locationId: toSafeId(payload.boothId || DEFAULT_EVENT_WAREHOUSE_ID, 64),
+      locationName: clampString(payload.boothName, 120, 'Storage Booth'),
+      productId: clampString(payload.productId, 128),
+      productName: clampString(payload.productName, 200),
+      referenceDocNumber: clampString(payload.referenceNo, 64),
+      deltaPhysical: Math.round(payload.deltaQty),
+      deltaInTransit: 0,
+      afterPhysical: Math.max(0, Math.round(payload.afterQty)),
+      afterInTransit: 0,
+      actorUid: profile.uid,
+      actorName: clampString(profile.displayName, 120, 'Petugas'),
+      actorRole: profile.role,
+      reason: clampString(payload.reason, 400, 'Koreksi qty penerimaan Booth'),
+      orgScope: ORG_SCOPE,
+      timestamp: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
