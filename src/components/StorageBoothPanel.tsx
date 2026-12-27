@@ -139,7 +139,9 @@ interface StorageBoothPanelProps {
   onDeleteBoothReceipt?: (receiptId: string) => void;
   canCorrectBooth?: boolean;
   outbounds?: OutboundRecord[];
-  onCorrectBoothReceipt?: (payload: BoothReceiptCorrectionSubmitPayload) => Promise<void> | void;
+  onCorrectBoothReceipt?: (
+    payload: BoothReceiptCorrectionSubmitPayload
+  ) => Promise<{ didSyncOriginOut?: boolean } | void> | { didSyncOriginOut?: boolean } | void;
   onSaveBoothOpname: (session: DailyOpnameSession) => void;
   onDeleteBoothOpname: (sessionId: string) => void;
   onOpenDashboard?: () => void;
@@ -4744,12 +4746,15 @@ export const StorageBoothPanel: React.FC<StorageBoothPanelProps> = ({
           if (!onCorrectBoothReceipt) return;
           setCorrectionSubmitting(true);
           try {
-            await onCorrectBoothReceipt(payload);
+            const result = await onCorrectBoothReceipt(payload);
+            const actuallySyncedOut = Boolean(result && result.didSyncOriginOut);
             setCorrectionTargetReceipt(null);
             setBannerMsg({
               type: 'ok',
-              text: payload.syncOriginOut
+              text: actuallySyncedOut
                 ? 'Koreksi qty Booth & penyesuaian OUT Dashboard/Toko berhasil disimpan.'
+                : payload.syncOriginOut
+                ? 'Koreksi qty Booth berhasil disimpan (tidak ada baris OUT Toko yang cocok untuk disesuaikan otomatis).'
                 : 'Koreksi qty penerimaan Booth berhasil disimpan & tercatat di riwayat.',
             });
           } finally {

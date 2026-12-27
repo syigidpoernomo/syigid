@@ -66,19 +66,23 @@ export const BoothReceiptCorrectionModal: React.FC<BoothReceiptCorrectionModalPr
         afterTotal: 0,
         deltaTotal: 0,
         changedCount: 0,
+        hasInvalidInput: false,
         parsedMap: {} as Record<number, number>,
       };
     }
     let beforeTotal = 0;
     let afterTotal = 0;
     let changedCount = 0;
+    let hasInvalidInput = false;
     const parsedMap: Record<number, number> = {};
 
     (receipt.items || []).forEach((line, idx) => {
       const before = Math.max(0, Math.round(Number(line.qtyReceived) || 0));
-      const raw = qtyInputs[idx] ?? String(before);
+      const raw = (qtyInputs[idx] ?? String(before)).trim();
       const parsedNum = Number(raw);
-      const after = Number.isFinite(parsedNum) ? Math.max(0, Math.round(parsedNum)) : before;
+      const isValid = raw !== '' && Number.isFinite(parsedNum) && parsedNum >= 0;
+      if (!isValid) hasInvalidInput = true;
+      const after = isValid ? Math.round(parsedNum) : before;
       parsedMap[idx] = after;
       beforeTotal += before;
       afterTotal += after;
@@ -90,6 +94,7 @@ export const BoothReceiptCorrectionModal: React.FC<BoothReceiptCorrectionModalPr
       afterTotal,
       deltaTotal: afterTotal - beforeTotal,
       changedCount,
+      hasInvalidInput,
       parsedMap,
     };
   }, [receipt, qtyInputs]);
@@ -98,6 +103,10 @@ export const BoothReceiptCorrectionModal: React.FC<BoothReceiptCorrectionModalPr
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (summary.hasInvalidInput) {
+      setErrorMsg('Pastikan semua kolom qty diisi angka valid (minimal 0), tidak boleh kosong.');
+      return;
+    }
     if (summary.changedCount === 0) {
       setErrorMsg('Belum ada angka qty yang diubah.');
       return;

@@ -2126,6 +2126,7 @@ function AppStoreCore({
     boothDailyOpnames,
     boothReceipts,
     opsCloudReady,
+    isLegacyStore,
   ]);
 
   // Sync missing Storage Toko SKUs to cloud /products (only missing IDs, debounced, admin/toko/supervisor only)
@@ -5780,7 +5781,7 @@ function AppStoreCore({
             if (norm(ch.barcode) && norm(o.barcode) === norm(ch.barcode)) return true;
             return false;
           });
-          if (!matchedOut) continue;
+          if (!matchedOut || !matchedOut.dateSlot) continue;
           didSyncOriginOut = true;
           outboundDeltaMap.set(
             matchedOut.id,
@@ -5890,6 +5891,8 @@ function AppStoreCore({
           );
         });
       }
+
+      return { didSyncOriginOut };
     },
     [canCorrectBooth, userProfile, boothReceipts, outbounds, isLegacyStore]
   );
