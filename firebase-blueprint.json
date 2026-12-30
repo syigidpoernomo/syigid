@@ -1145,6 +1145,52 @@
         "orgScope", "updatedByUid", "clientUpdatedAt", "updatedAt"
       ]
     },
+    "PublicTableStyleConfig": {
+      "title": "PublicTableStyleConfig",
+      "description": "Zero-PII Dashboard table column labels and typography configuration synced across all signed-in devices; writable strictly by the verified owner account.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "const": "tableStyle" },
+        "headers": {
+          "type": "object",
+          "description": "Map of the 20 column header keys to custom display labels (1..60 chars each)."
+        },
+        "headerStyle": {
+          "type": "object",
+          "properties": {
+            "font": { "type": "string", "enum": ["dm_sans", "plus_jakarta", "inter", "poppins", "montserrat", "nunito", "space_grotesk", "lora", "playfair", "mono"] },
+            "size": { "type": "string", "enum": ["xs", "sm", "md", "lg", "xl"] },
+            "align": { "type": "string", "enum": ["default", "left", "center", "right"] },
+            "weight": { "type": "string", "enum": ["default", "normal", "medium", "semibold", "bold"] },
+            "color": { "type": "string", "enum": ["default", "slate_950", "slate_700", "slate_500", "blue", "indigo", "emerald", "teal", "amber", "rose", "purple"] },
+            "italic": { "type": "boolean" },
+            "uppercase": { "type": "boolean" }
+          },
+          "required": ["font", "size", "align", "weight", "color", "italic", "uppercase"]
+        },
+        "bodyStyle": {
+          "type": "object",
+          "properties": {
+            "font": { "type": "string", "enum": ["dm_sans", "plus_jakarta", "inter", "poppins", "montserrat", "nunito", "space_grotesk", "lora", "playfair", "mono"] },
+            "size": { "type": "string", "enum": ["xs", "sm", "md", "lg", "xl"] },
+            "align": { "type": "string", "enum": ["default", "left", "center", "right"] },
+            "weight": { "type": "string", "enum": ["default", "normal", "medium", "semibold", "bold"] },
+            "color": { "type": "string", "enum": ["default", "slate_950", "slate_700", "slate_500", "blue", "indigo", "emerald", "teal", "amber", "rose", "purple"] },
+            "italic": { "type": "boolean" },
+            "uppercase": { "type": "boolean" }
+          },
+          "required": ["font", "size", "align", "weight", "color", "italic", "uppercase"]
+        },
+        "orgScope": { "type": "string", "const": "kartustok-internal" },
+        "updatedByUid": { "type": "string" },
+        "clientUpdatedAt": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "headers", "headerStyle", "bodyStyle",
+        "orgScope", "updatedByUid", "clientUpdatedAt", "updatedAt"
+      ]
+    },
     "StoreWorkspace": {
       "title": "StoreWorkspace",
       "description": "Equal isolated store workspace managed by Admin and accessed by assigned staff via Google Login + Store Code.",
@@ -1289,7 +1335,7 @@
     },
     "/publicConfig/{configId}": {
       "schema": { "$ref": "#/entities/PublicLobbyConfig" },
-      "description": "Public zero-PII Lobby appearance readable on all devices before login; writable strictly by Admin/Super Admin/Owner."
+      "description": "Zero-PII global UI configs: lobby/appearance/login readable before login and writable by Admin/Super Admin/Owner; tableStyle readable by signed-in users and writable strictly by the verified owner account."
     },
     "/stores/{storeId}": {
       "schema": { "$ref": "#/entities/StoreWorkspace" },

@@ -873,6 +873,52 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidTableSectionStyle(s) {
+      return s is map &&
+        s.keys().hasAll(['font', 'size', 'align', 'weight', 'color', 'italic', 'uppercase']) &&
+        s.keys().hasOnly(['font', 'size', 'align', 'weight', 'color', 'italic', 'uppercase']) &&
+        s.font is string && s.font in [
+          'dm_sans', 'plus_jakarta', 'inter', 'poppins', 'montserrat',
+          'nunito', 'space_grotesk', 'lora', 'playfair', 'mono'
+        ] &&
+        s.size is string && s.size in ['xs', 'sm', 'md', 'lg', 'xl'] &&
+        s.align is string && s.align in ['default', 'left', 'center', 'right'] &&
+        s.weight is string && s.weight in ['default', 'normal', 'medium', 'semibold', 'bold'] &&
+        s.color is string && s.color in [
+          'default', 'slate_950', 'slate_700', 'slate_500', 'blue',
+          'indigo', 'emerald', 'teal', 'amber', 'rose', 'purple'
+        ] &&
+        s.italic is bool &&
+        s.uppercase is bool;
+    }
+
+    function isValidTableStyleConfig(data) {
+      return data.keys().hasAll([
+          'id', 'headers', 'headerStyle', 'bodyStyle',
+          'orgScope', 'updatedByUid', 'clientUpdatedAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'headers', 'headerStyle', 'bodyStyle',
+          'orgScope', 'updatedByUid', 'clientUpdatedAt', 'updatedAt'
+        ]) &&
+        data.id == 'tableStyle' &&
+        data.headers is map &&
+        data.headers.size() <= 20 &&
+        data.headers.keys().hasOnly([
+          'no', 'barcode', 'plu', 'namaBarang',
+          'alokasiDcAwal', 'alokasiDcTambahan', 'totalDc',
+          'alokasiIbt', 'totalIbt', 'totalItem',
+          'out', 'totalOut', 'sisa', 'sales',
+          'fisikFull', 'fisik', 'fisikAkhir', 'soh', 'selisih', 'aksi'
+        ]) &&
+        isValidTableSectionStyle(data.headerStyle) &&
+        isValidTableSectionStyle(data.bodyStyle) &&
+        isValidOrgScope(data.orgScope) &&
+        isValidId(data.updatedByUid) &&
+        data.clientUpdatedAt is string && data.clientUpdatedAt.size() >= 8 && data.clientUpdatedAt.size() <= 40 &&
+        data.updatedAt is timestamp;
+    }
+
     function isValidStoreId(id) {
       return id is string && id.size() >= 6 && id.size() <= 48 && id.matches('^store-[a-z0-9\\-]+$');
     }
@@ -1872,18 +1918,26 @@ service cloud.firestore {
         isCentralWarehouseOrSupervisor();
     }
 
-    // Public Lobby, App Appearance & Login Appearance (Zero PII, visible before login, editable strictly by Admin / Super Admin / Owner)
+    // Public Lobby, App Appearance, Login Appearance & Dashboard Table Style
     match /publicConfig/{configId} {
-      allow get: if isValidId(configId) && configId in ['lobby', 'appearance', 'login'];
+      allow get: if isValidId(configId) && (
+        configId in ['lobby', 'appearance', 'login'] ||
+        (configId == 'tableStyle' && isSignedIn())
+      );
       allow list: if false;
 
-      allow create, update: if isSuperAdmin() &&
-        isValidId(configId) &&
+      allow create, update: if isValidId(configId) &&
         incoming().updatedByUid == request.auth.uid &&
         incoming().updatedAt == request.time && (
-          (configId == 'lobby' && isValidLobbyConfig(incoming())) ||
-          (configId == 'appearance' && isValidAppearanceConfig(incoming())) ||
-          (configId == 'login' && isValidLoginConfig(incoming()))
+          (configId == 'tableStyle' &&
+            isBootstrappedSuperAdmin() &&
+            isValidTableStyleConfig(incoming())) ||
+          (configId in ['lobby', 'appearance', 'login'] &&
+            isSuperAdmin() && (
+              (configId == 'lobby' && isValidLobbyConfig(incoming())) ||
+              (configId == 'appearance' && isValidAppearanceConfig(incoming())) ||
+              (configId == 'login' && isValidLoginConfig(incoming()))
+            ))
         );
 
       allow delete: if false;

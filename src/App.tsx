@@ -154,6 +154,11 @@ import {
   subscribePublicAppearanceConfig,
   type AppAppearanceConfig,
 } from './services/themeConfigService';
+import {
+  savePublicTableStyleConfig,
+  subscribePublicTableStyleConfig,
+} from './services/tableStyleService';
+import { loadTableStyleConfig, type TableStyleConfig } from './utils/tableStyle';
 import type { EventWhitewashOptions } from './components/EventWhitewashPanel';
 const EventWhitewashPanel = React.lazy(() =>
   import('./components/EventWhitewashPanel').then((m) => ({ default: m.EventWhitewashPanel }))
@@ -494,6 +499,8 @@ interface AppStoreCoreProps {
     saleCount: number;
   }) => void;
   appearanceConfig: AppAppearanceConfig;
+  tableStyleConfig: TableStyleConfig;
+  onSaveTableStyleConfig: (next: TableStyleConfig) => Promise<void>;
   roleConfigs: RoleConfigMap;
   onSyncRoleConfigs: (next: RoleConfigMap) => void;
   previewRole: UserRole | null;
@@ -521,6 +528,8 @@ function AppStoreCore({
   onOpenStorePicker,
   onLegacyMetricsChange,
   appearanceConfig,
+  tableStyleConfig,
+  onSaveTableStyleConfig,
   roleConfigs,
   onSyncRoleConfigs,
   previewRole,
@@ -7020,6 +7029,9 @@ function AppStoreCore({
                 isEditLocked={isEditLocked}
                 sohEnabled={featureSettings.enableSohAndVariance}
                 finalStockEnabled={featureSettings.enableFinalStockMenu}
+                canCustomizeTable={Boolean(firebaseUser && isLobbyOwnerEmail(firebaseUser.email))}
+                tableStyleConfig={tableStyleConfig}
+                onSaveTableStyleConfig={onSaveTableStyleConfig}
                 onRequestUnlock={openUnlockPrompt}
                 onUpdateItem={handleUpdateItem}
                 onDeleteItem={handleDeleteItem}
@@ -7655,6 +7667,9 @@ export default function App() {
   const [appearanceConfig, setAppearanceConfig] = useState<AppAppearanceConfig>(() =>
     loadCachedAppearanceConfig()
   );
+  const [tableStyleConfig, setTableStyleConfig] = useState<TableStyleConfig>(() =>
+    loadTableStyleConfig()
+  );
   const [loginConfig, setLoginConfig] = useState<LoginConfig>(() => loadCachedLoginConfig());
   const [adminLobbyEditorOpen, setAdminLobbyEditorOpen] = useState(false);
   const [roleConfigs, setRoleConfigs] = useState<RoleConfigMap>(() =>
@@ -7704,6 +7719,32 @@ export default function App() {
       unsubLogin();
     };
   }, []);
+
+  useEffect(() => {
+    if (!firebaseUser?.uid) return;
+    const unsubTableStyle = subscribePublicTableStyleConfig(
+      (remote) => {
+        if (remote) setTableStyleConfig(remote);
+      },
+      () => {
+        // keep cached table style
+      }
+    );
+    return () => {
+      unsubTableStyle();
+    };
+  }, [firebaseUser?.uid]);
+
+  const handleSaveTableStyleConfig = useCallback(
+    async (next: TableStyleConfig) => {
+      if (!firebaseUser?.uid || !isLobbyOwnerEmail(firebaseUser.email)) {
+        throw new Error('Hanya pemilik akun yang dapat menyimpan pengaturan tabel.');
+      }
+      const saved = await savePublicTableStyleConfig(firebaseUser.uid, next);
+      setTableStyleConfig(saved);
+    },
+    [firebaseUser]
+  );
 
   useEffect(() => {
     try {
@@ -8246,6 +8287,8 @@ export default function App() {
       onOpenStorePicker={() => setStaffPickerOpen(true)}
       onLegacyMetricsChange={setLegacyMetrics}
       appearanceConfig={appearanceConfig}
+      tableStyleConfig={tableStyleConfig}
+      onSaveTableStyleConfig={handleSaveTableStyleConfig}
       roleConfigs={roleConfigs}
       onSyncRoleConfigs={setRoleConfigs}
       previewRole={previewRole}
